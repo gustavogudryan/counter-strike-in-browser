@@ -19,7 +19,9 @@ export class NavGraph {
     this.nodes = markers.nav;                       // name -> Vector3
     this.adj = {};
     for (const n of Object.keys(this.nodes)) this.adj[n] = [];
-    for (const [a, b] of EDGES) {
+    // a map exporting its links (NAV_* extras, tools/build_arena_map.py) uses them; the Dust A-site uses the table above
+    const edges = markers.navLinks ? Object.entries(markers.navLinks).flatMap(([a, list]) => list.filter((b) => a < b).map((b) => [a, b])) : EDGES;
+    for (const [a, b] of edges) {
       if (!this.nodes[a] || !this.nodes[b]) { console.warn('nav edge missing node', a, b); continue; }
       const d = this.nodes[a].distanceTo(this.nodes[b]);
       this.adj[a].push({ n: b, d }); this.adj[b].push({ n: a, d });

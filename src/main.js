@@ -1,6 +1,7 @@
 import { Game } from './core/Game.js';
 import { wavedash, wireWavedash } from './wavedash.js';
 import { BRAND } from './brand.js';
+import { QUALITY, QUALITY_NAMES, QUALITY_KEY, MAP_NAME, MAP_LABELS } from './core/Constants.js';
 
 const canvas = document.getElementById('game');
 const overlay = document.getElementById('overlay');
@@ -17,10 +18,15 @@ if (BRAND.title) {
 
 wireWavedash();
 wavedash.ready();
-game.init((p) => { loading.textContent = `loading map… ${Math.round(p * 100)}%`; }).then(() => {
-  loading.textContent = 'ready';
+game.init((p) => { loading.textContent = `carregando mapa… ${Math.round(p * 100)}%`; }).then(() => {
+  loading.textContent = 'pronto';
+  syncSens();
+  const share = game.net.share?.[0]?.url;   // the server's own LAN address, for the host to hand out
+  document.getElementById('netinfo').textContent = game.net.online
+    ? `LAN · conectado como ${game.state.playerName}${share ? ` · endereço para os amigos: ${share}` : ''}`
+    : 'OFFLINE · contra bots (nenhum servidor LAN neste endereço)';
   startBtn.disabled = false;
-}).catch((e) => { loading.textContent = 'failed: ' + e.message; console.error(e); });
+}).catch((e) => { loading.textContent = 'falhou: ' + e.message; console.error(e); });
 
 /**
  * Raw mouse input: unadjustedMovement skips the OS pointer acceleration/ballistics (CS "raw input"). Chromium returns a
@@ -60,7 +66,28 @@ function enterGame() {
   if (fs && typeof fs.then === 'function') fs.then(lockPointer, lockPointer);
   else lockPointer();
 }
+// graphics preset: read once at start-up (Constants.QUALITY), so a change reloads the page
+const qualityEl = document.getElementById('quality');
+for (const [k, label] of Object.entries(QUALITY_NAMES)) qualityEl.add(new Option(label, k, false, k === QUALITY.name));
+qualityEl.addEventListener('change', () => { try { localStorage.setItem(QUALITY_KEY, qualityEl.value); } catch { /* ignore */ } location.reload(); });
+// map: offline it reloads into the chosen map; on a LAN it switches the whole match (server), everyone reloads into it
+const mapEl = document.getElementById('mapsel');
+for (const [k, label] of Object.entries(MAP_LABELS)) mapEl.add(new Option(label, k, false, k === MAP_NAME));
+mapEl.addEventListener('change', () => game.net?.requestMap(mapEl.value));
+if (!BRAND.title) startBtn.querySelector('.map').innerHTML = `${MAP_LABELS[MAP_NAME].replace(/ \(.*\)/, '')} · <span>Mata-mata</span>`;
+// mouse sensitivity, CS2 scale (same number as in CS2: degrees = counts x sens x 0.022); stored by Input
+const sensEl = document.getElementById('sens');
+const syncSens = () => { sensEl.value = String(game.input?.cs2Sensitivity ?? 2); };
+sensEl.addEventListener('change', () => { const v = parseFloat(sensEl.value); if (v > 0 && game.input) game.input.setSensitivity(Math.min(10, v), true); syncSens(); });
+for (const el of [mapEl, sensEl, qualityEl]) el.addEventListener('keydown', (e) => e.stopPropagation());
+// player name (LAN scoreboard / killfeed): remembered, sent to the server when it changes
+const nameEl = document.getElementById('pname');
+nameEl.value = localStorage.getItem('cs2.name') || '';
+nameEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') startBtn.click(); });
+startBtn.addEventListener('click', () => { if (nameEl.value.trim()) game.net?.setName(nameEl.value); });
 startBtn.addEventListener('click', enterGame);
+// Without keyboard lock (plain-HTTP LAN page, Firefox) Ctrl+W while crouch-walking would close the tab: ask first.
+addEventListener('beforeunload', (e) => { if (overlay.classList.contains('hidden') && game.net?.online) { e.preventDefault(); e.returnValue = ''; } });
 // Esc drops fullscreen and the pointer lock together; the overlay comes back and a click re-enters both.
 document.addEventListener('pointerlockchange', () => {
   if (game.input?.forceLocked) return;   // automation never holds a real lock; the overlay stays hidden

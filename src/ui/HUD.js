@@ -32,6 +32,7 @@ export class HUD {
       <div id="alert" class="hidden"></div>
       <div id="killfeed"></div>
       <canvas id="crosshair" width="2" height="2"></canvas>
+      <div id="hitmark"><i></i><i></i><i></i><i></i></div>
       <div id="dmg"><div class="wedge"></div><div class="wedge"></div><div class="wedge"></div></div>
       <div id="hitflash"></div>
       <div id="lowhp"></div>
@@ -40,15 +41,17 @@ export class HUD {
         <div class="stat ar"><span class="ico shield"></span><span id="armor">100</span></div>
       </div>
       <div id="ammo"><img id="c4carry" class="hidden" alt="" title="C4"><div class="row" id="ammorow"><span id="mag">30</span><span class="sep">/</span><span id="reserve">90</span></div><img id="wicon" alt=""></div>
-      <div id="bombhint" class="hidden"><span class="site">BOMBSITE <b>A</b></span><span class="act">HOLD <kbd>E</kbd> TO <span id="bombverb">DEFUSE</span></span></div>
-      <div id="defuse" class="hidden"><div class="lbl"><span id="defuseLbl">DEFUSING</span> <span id="defuseT"></span></div><div class="bar"><div id="defuseFill"></div></div></div>
+      <div id="bombhint" class="hidden"><span class="site">BOMBSITE <b>A</b></span><span class="act">SEGURE <kbd>E</kbd> PARA <span id="bombverb">DESARMAR</span></span></div>
+      <div id="defuse" class="hidden"><div class="lbl"><span id="defuseLbl">DESARMANDO</span> <span id="defuseT"></span></div><div class="bar"><div id="defuseFill"></div></div></div>
       <div id="objective" class="hidden"></div>
       <div id="flash"></div>
-      <div id="deathpanel" class="hidden"><span class="lbl">KILLED BY</span><span class="name" id="dpName"></span><img id="dpIcon" alt=""><span class="hp" id="dpHp"></span></div>
+      <div id="deathpanel" class="hidden"><span class="lbl">MORTO POR</span><span class="name" id="dpName"></span><img id="dpIcon" alt=""><span class="hp" id="dpHp"></span></div>
+      <div id="deathscreen" class="hidden"><div class="t">VOCÊ MORREU</div><div class="k" id="dsKiller"></div><div class="r" id="dsRespawn"></div></div>
+      <div id="board" class="hidden"></div>
       <div id="endcard" class="hidden"><div class="who" id="endWho"></div><div class="why" id="endWhy"></div><div class="mvp" id="endMvp"></div></div>`;
     const ids = ['top', 'radar', 'ctScore', 'ctTicks', 'tTicks', 'tScore', 'timer', 'c4icon', 'alert', 'killfeed', 'crosshair', 'dmg', 'hitflash', 'lowhp',
       'vitals', 'hp', 'armor', 'ammo', 'c4carry', 'ammorow', 'mag', 'reserve', 'wicon', 'bombhint', 'bombverb', 'defuse', 'defuseLbl', 'defuseT', 'defuseFill', 'objective', 'flash',
-      'deathpanel', 'dpName', 'dpHp', 'dpIcon', 'endcard', 'endWho', 'endWhy', 'endMvp'];
+      'deathpanel', 'dpName', 'dpHp', 'dpIcon', 'endcard', 'endWho', 'endWhy', 'endMvp', 'board', 'hitmark', 'deathscreen', 'dsKiller', 'dsRespawn'];
     this.el = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
     this.wedges = [...this.el.dmg.children].map((el) => ({ el, a: 0, ang: 0 }));
     this.radar = new Radar(game, this.el.radar);
@@ -78,13 +81,24 @@ export class HUD {
       const an = e.attackerName || (e.attacker ? nameOf(e.attacker) : '');
       this._kill(c4 ? '' : an, this.enemy, state.playerName, this.own, e.weapon, e.headshot, true);
       const k = game.bots?.bots.find((b) => b === e.attacker || b.name === an);
-      this.el.dpName.textContent = c4 ? 'The bomb' : (an || (this.enemy === 'ct' ? BRAND.ct : BRAND.t));
+      this.el.dpName.textContent = c4 ? 'A bomba' : (an || (this.enemy === 'ct' ? BRAND.ct : BRAND.t));
       this.el.dpName.className = 'name ' + this.enemy;
       this.el.dpHp.textContent = c4 ? '' : `${Math.max(1, Math.ceil(k?.hp ?? 100))} HP`;
       if (this.icons[e.weapon]) { this.el.dpIcon.src = this.icons[e.weapon]; this.el.dpIcon.style.display = ''; } else this.el.dpIcon.style.display = 'none';
-      this.deathPanelT = 0.35;    // appears once the death cam has settled a little
+      this.deathPanelT = state.mode === 'dm' ? null : 0.35;    // appears once the death cam has settled a little (deathmatch: the death screen says it)
+      this.el.dsKiller.innerHTML = c4 || !an ? '' : `morto por <b>${esc(an)}</b>${e.headshot ? ' · tiro na cabeça' : ''}`;
     });
     bus.on(Events.PLAYER_DAMAGE, (e) => this._damage(e));
+    // hit confirmation on the crosshair: white X on a body hit, bigger / red on a headshot or a kill
+    this.hmA = 0;
+    bus.on(Events.HIT, (e) => { if (e.shooter === 'player' && e.hit?.entity) this._hitmark(e.hit.part === 'head' ? 'head' : 'body'); });
+    bus.on(Events.KILL, (e) => { if (e.killer === 'player') this._hitmark('kill'); });
+  }
+
+  _hitmark(kind) {
+    const el = this.el.hitmark; if (this.hmKind === 'kill' && this.hmA > 0.3 && kind !== 'kill') return;   // a kill marker is not overwritten by the next hit
+    this.hmKind = kind; this.hmA = kind === 'kill' ? 1.6 : 1;
+    el.className = kind;
   }
 
   _reset() {
@@ -126,7 +140,53 @@ export class HUD {
     w.ang = ang; w.a = 1;
   }
 
+  /** Deathmatch respawn: clear the death-cam leftovers. */
+  onRespawn() {
+    this.el.deathpanel.classList.add('hidden'); this.deathPanelT = null; this.hitA = 0;
+    for (const w of this.wedges) { w.a = 0; w.el.style.opacity = '0'; }
+  }
+
+  /** Deathmatch top bar / scoreboard / respawn line. Left = your kills, right = the best opponent's. */
+  _dm(dt) {
+    const p = state.player, over = state.phase === 'over', b = state.board;
+    const rival = b.find((x) => !x.me);
+    this._set('cs', this.el.ctScore, String(state.kills)); this._set('ts', this.el.tScore, String(rival?.k ?? 0));
+    this._set('t', this.el.timer, fmt(state.roundTime));
+    this._vis('timer', this.el.timer, true); this._vis('c4', this.el.c4icon, false);
+    this.el.timer.classList.toggle('low', state.roundTime < 30 && !over && (state.roundTime % 1) < 0.6);
+    if (this.last.dmTicks !== true) { this.last.dmTicks = true; this.el.ctTicks.innerHTML = ''; this.el.tTicks.innerHTML = ''; }
+    // TAB (held) or match over: the scoreboard
+    const showBoard = over || this.game.input.down('Tab');
+    this._vis('board', this.el.board, showBoard);
+    if (showBoard) {
+      const key = JSON.stringify(b) + state.fragLimit;
+      if (this.last.boardKey !== key) {
+        this.last.boardKey = key;
+        const net = this.game.net?.online;
+        this.el.board.innerHTML = `<div class="hdr"><span>MATA-MATA · PRIMEIRO A ${state.fragLimit}</span><span>${net ? 'LAN' : 'OFFLINE · BOTS'}</span></div>`
+          + '<table><tr><th></th><th>JOGADOR</th><th>ABATES</th><th>MORTES</th><th>K/D</th>' + (net ? '<th>PING</th>' : '') + '</tr>'
+          + b.map((x, i) => `<tr class="${x.me ? 'me' : ''}"><td>${i + 1}</td><td>${esc(x.name)}</td><td>${x.k}</td><td>${x.d}</td><td>${(x.k / Math.max(1, x.d)).toFixed(2)}</td>${net ? `<td>${x.ping ?? ''}</td>` : ''}</tr>`).join('') + '</table>';
+      }
+    }
+    // death screen (dimmed, red-edged) with the countdown; the bottom line shows the mode for the first seconds
+    const dead = !p.alive && !over;
+    this._vis('ds', this.el.deathscreen, dead);
+    if (dead) this._set('dsr', this.el.dsRespawn, `RENASCENDO EM ${Math.max(1, Math.ceil(state.respawnIn))}`);
+    let obj = null;
+    if (!dead && p.protectT > 0) obj = `PROTEGIDO <b>${p.protectT.toFixed(1)}</b> · ATIRAR CANCELA`;
+    else if (!dead && this.liveT < OBJ_T && !over) obj = `MATA-MATA · PRIMEIRO A <b>${state.fragLimit}</b> ABATES`;
+    this.liveT += dt;
+    this._vis('obj', this.el.objective, !!obj);
+    if (obj && this.last.objTxt !== obj) { this.last.objTxt = obj; this.el.objective.innerHTML = obj; this.el.objective.style.opacity = '1'; this.last.objA = '1'; }
+  }
+
   _showEnd(e) {
+    if (e.winner === 'DM') {
+      this.el.endWho.textContent = e.title; this.el.endWho.className = 'who ct';
+      this.el.endWhy.textContent = e.reason; this.el.endMvp.innerHTML = 'PRÓXIMA PARTIDA EM 10 SEGUNDOS';
+      this.el.endcard.classList.remove('hidden');
+      return;
+    }
     const ct = e.winner === 'CT';
     this.el.endWho.textContent = ct ? BRAND.ctWin : BRAND.tWin;
     this.el.endWho.className = 'who ' + (ct ? 'ct' : 't');
@@ -142,7 +202,10 @@ export class HUD {
   update(dt) {
     const p = state.player, phase = state.phase, planted = phase === 'planted', over = phase === 'over';
     const g = this.game;
+    const dm = state.mode === 'dm';
+    if (dm) this._dm(dt);
     // --- top: score digits, timer / bomb glyph, alive ticks
+    if (!dm) {
     this._set('cs', this.el.ctScore, String(state.score.ct)); this._set('ts', this.el.tScore, String(state.score.t));
     this._vis('c4', this.el.c4icon, planted);
     this._vis('timer', this.el.timer, !planted);
@@ -160,6 +223,7 @@ export class HUD {
     let tk = state.bots.length; for (const b of state.bots) tk = tk * 2 + (b.alive ? 1 : 0);
     if (this.last.ticks !== tk) { this.last.ticks = tk; botTicks.innerHTML = ticks(state.bots.map((b) => b.alive)); }
     if (this.last.ctick !== p.alive) { this.last.ctick = p.alive; meTicks.innerHTML = ticks([p.alive]); }
+    }
     // --- alert line
     if (this.alertT > 0) { this.alertT -= dt; this.el.alert.style.opacity = Math.min(1, this.alertT / 0.5).toFixed(2); if (this.alertT <= 0) this.el.alert.classList.add('hidden'); }
     // --- player block (hidden when dead)
@@ -181,34 +245,41 @@ export class HUD {
     this._vis('xh', this.el.crosshair, !(p.scoped || (p.ads ?? 0) > 0.3 || !p.alive || p.defusing || p.planting || over));
     // --- damage wedges + hit flash
     for (const w of this.wedges) if (w.a > 0) { w.a = Math.max(0, w.a - dt / 0.6); w.el.style.opacity = w.a.toFixed(2); w.el.style.setProperty('--a', `${w.ang.toFixed(1)}deg`); }
+    if (this.hmA > 0) {
+      this.hmA = Math.max(0, this.hmA - dt / (this.hmKind === 'kill' ? 0.45 : 0.22));
+      const a = Math.min(1, this.hmA), s = 1 + 0.35 * Math.max(0, this.hmA - 0.6);
+      this.el.hitmark.style.opacity = a.toFixed(2); this.el.hitmark.style.transform = `translate(-50%,-50%) scale(${s.toFixed(3)})`;
+    }
     if (this.hitA > 0) { this.hitA = Math.max(0, this.hitA - dt / 0.15); this.el.hitflash.style.opacity = this.hitA.toFixed(2); }
     // --- bomb: "hold E to defuse" at a planted C4 (CT) / "hold E to plant" inside the zone with the C4 (T); one shared progress bar
     const canPlant = !planted && !!state.bomb.canPlant && !!p.hasBomb;
     this._vis('hint', this.el.bombhint, ((planted && state.bomb.canDefuse && !p.defusing) || (canPlant && !p.planting)) && p.alive);
-    this._set('verb', this.el.bombverb, canPlant ? 'PLANT' : 'DEFUSE');
+    this._set('verb', this.el.bombverb, canPlant ? 'PLANTAR' : 'DESARMAR');
     const busy = p.defusing || p.planting;
     this._vis('defuse', this.el.defuse, busy);
     if (busy) {
       const prog = p.planting ? p.plantProgress : p.defuseProgress, total = p.planting ? (p.plantTime || 3.2) : (p.defuseTime || 5);
-      this._set('dlbl', this.el.defuseLbl, p.planting ? 'PLANTING' : 'DEFUSING');
+      this._set('dlbl', this.el.defuseLbl, p.planting ? 'PLANTANDO' : 'DESARMANDO');
       this.el.defuseFill.style.width = `${(prog * 100).toFixed(1)}%`;
       this.el.defuseT.textContent = `${Math.max(0, total * (1 - prog)).toFixed(1)}s`;
     }
     // --- objective line (bottom centre): the side's job for the freeze + the first OBJ_T s of the round (fades out), and
     // again for the C4 carrier once he is within ~12 m of A but not yet inside the plant zone (the zone hint takes over there)
+    if (!dm) {
     if (phase === 'live') this.liveT += dt; else if (phase === 'freeze') this.liveT = 0;
     let obj = null, objA = 0;
     if (p.alive && !over && !planted && !busy) {
       const start = phase === 'freeze' || this.liveT < OBJ_T, site = g.map.markers.bombsite;
       if (tside && p.hasBomb) {
         const near = !!site && Math.hypot(g.player.position.x - site.pos.x, g.player.position.z - site.pos.z) < site.radius + 12;
-        if (start || (near && !canPlant)) { obj = 'PLANT THE BOMB AT <b>A</b>'; objA = near ? 1 : phase === 'freeze' ? 1 : Math.min(1, (OBJ_T - this.liveT) / 0.6); }
-      } else if (!tside && start) { obj = 'DEFEND BOMBSITE <b>A</b>'; objA = phase === 'freeze' ? 1 : Math.min(1, (OBJ_T - this.liveT) / 0.6); }
+        if (start || (near && !canPlant)) { obj = 'PLANTE A BOMBA NO <b>A</b>'; objA = near ? 1 : phase === 'freeze' ? 1 : Math.min(1, (OBJ_T - this.liveT) / 0.6); }
+      } else if (!tside && start) { obj = 'DEFENDA O BOMBSITE <b>A</b>'; objA = phase === 'freeze' ? 1 : Math.min(1, (OBJ_T - this.liveT) / 0.6); }
     }
     this._vis('obj', this.el.objective, objA > 0);
     if (objA > 0) {
       if (this.last.objTxt !== obj) { this.last.objTxt = obj; this.el.objective.innerHTML = obj; }
       const a = objA.toFixed(2); if (this.last.objA !== a) { this.last.objA = a; this.el.objective.style.opacity = a; }
+    }
     }
     // --- flash
     if (this.flashA > 0) {

@@ -38,7 +38,8 @@ export class Weapons {
     this.state = 'drawing'; this.timer = WEAPONS.ak47.drawTime; this.cooldown = 0;
     this.recoilIdx = 0;          // shots fired in the current spray (pattern index of the next bullet)
     this.sinceShot = 9;
-    this.penalty = 0;            // current inaccuracy (tangent units), base + decaying fire penalty
+    this.penalty = 0;            // current inaccuracy (tangent units) = base (stance / movement, live) + firePen
+    this.firePen = 0;            // per-shot penalty, the only part that decays (movement must not linger after stopping)
     this.aimPunch = new THREE.Vector2();   // degrees; x = pattern right (+), y = up (+)
     this._viewActive = false;
     this.scope = 0;              // 0 none, 1, 2
@@ -50,6 +51,8 @@ export class Weapons {
     this.vm.setActive(this.current); this.vm.play('draw', WEAPONS.ak47.drawTime);
     this._muzzleLight = new THREE.PointLight(0xffb060, 0, 6, 2); game.scene.add(this._muzzleLight);
     state.player.weapon = this.current; this.player.weapon = this.current;
+    // deathmatch: every kill refills the reserve of both guns
+    bus.on(Events.KILL, (e) => { if (e.killer === 'player') for (const id of ['ak47', 'awp']) this.inv[id].reserve = WEAPONS[id].reserve; });
   }
 
   /** New round: full ammo, AK out. */
@@ -57,7 +60,7 @@ export class Weapons {
     this.inv.ak47 = { mag: WEAPONS.ak47.mag, reserve: WEAPONS.ak47.reserve };
     this.inv.awp = { mag: WEAPONS.awp.mag, reserve: WEAPONS.awp.reserve };
     this.current = 'ak47'; this.last = 'knife'; this.state = 'drawing'; this.timer = WEAPONS.ak47.drawTime; this.scope = 0; this.rescope = 0;
-    this.recoilIdx = 0; this.penalty = 0; this.aimPunch.set(0, 0); this.adsT = this.ads = 0;
+    this.recoilIdx = 0; this.penalty = this.firePen = 0; this.aimPunch.set(0, 0); this.adsT = this.ads = 0;
     this.vm.setActive(this.current); this.vm.play('draw', WEAPONS.ak47.drawTime); this.vm.hidden = false;
     state.player.weapon = this.current; this.player.weapon = this.current;
   }
@@ -106,7 +109,7 @@ export class Weapons {
     this.state = 'drawing'; this.timer = WEAPONS[id].drawTime; this.scope = 0; this.rescope = 0; this.adsT = this.ads = 0;
     this.vm.setActive(id); this.vm.play('draw', WEAPONS[id].drawTime);
     this.player.weapon = id; state.player.weapon = id;
-    this.recoilIdx = 0; this.penalty = 0;
+    this.recoilIdx = 0; this.penalty = this.firePen = 0;
     bus.emit(Events.WEAPON_SWITCH, { weapon: id });
   }
 
@@ -114,7 +117,11 @@ export class Weapons {
     const inp = this.input, p = this.player;
     if (!WEAPONS[this.current]) { this.current = 'ak47'; state.player.weapon = p.weapon = 'ak47'; this.vm.setActive('ak47'); }   // never let a bad id take the frame down
     const def = this.def;
-    if (!state.player.alive) { this.vm.hidden = true; return; }
+    if (!state.player.alive) {
+      // dead: drop the scope / zoom so the death cam is a normal view (the scope overlay used to stay up)
+      this.vm.hidden = true; this.scope = this.rescope = 0; this.adsT = this.ads = 0; this.fovTarget = RENDER.FOV; state.player.scoped = 0;
+      return;
+    }
     this.vm.hidden = false;
 
     // weapon selection
@@ -122,7 +129,7 @@ export class Weapons {
     if (inp.justPressed('Digit2')) this.switchTo('awp');
     if (inp.justPressed('Digit3')) this.switchTo('knife');
     if (inp.justPressed('KeyQ')) this.switchTo(this.last);
-    if (inp.wheel) { const order = ['ak47', 'awp', 'knife']; const i = order.indexOf(this.current); this.switchTo(order[(i + (inp.wheel > 0 ? 1 : 2)) % 3]); }
+    // (the mouse wheel jumps, CS bhop bind: see Player)
 
     // timers
     this.cooldown -= dt; this.sinceShot += dt;
@@ -156,12 +163,17 @@ export class Weapons {
     // CS2 (UpdateAccuracyPenalty): decay factor ln(10)/recoveryTime, i.e. the excess drops 10x per recovery time, not e-fold
     if (!def.melee) {
       const base = this._baseInaccuracy();
-      this.penalty = this.penalty <= base ? base : base + (this.penalty - base) * Math.exp(-dt * Math.LN10 / this._recoveryTime());
+      // only the firing penalty decays (CS2's ln(10) per recovery time); the stance / movement part is read live, so the
+      // moment the player stops (speed 0) the shot is exactly on the crosshair again -- before, the running inaccuracy sat
+      // in the decaying penalty and the first shots after a stop still sprayed for ~0.3 s
+      this.firePen *= Math.exp(-dt * Math.LN10 / this._recoveryTime());
+      this.penalty = base + this.firePen;
     }
 
     // actions (none while defusing / planting or after the round)
     if (this.state === 'idle' && !state.player.defusing && !state.player.planting && state.phase !== 'over') {
       if (def.melee) {
+        if (inp.justPressed('KeyF')) this.vm.inspect?.();
         if (inp.mouseJustPressed(0)) this._melee('primary');
         else if (inp.mouseJustPressed(2)) this._melee('secondary');
       } else {
@@ -255,7 +267,8 @@ export class Weapons {
     const cur = pat[idx], nxt = idx + 1 < n ? pat[idx + 1] : pat[n - 1], prv = idx + 1 < n ? cur : pat[n - 2];
     this.aimPunch.x += nxt[0] - prv[0]; this.aimPunch.y += nxt[1] - prv[1];
     this.recoilIdx = idx + 1;
-    this.penalty += inacc.fire ?? 0;
+    this.firePen += (inacc.fire ?? 0) * (this.recoilIdx <= 3 ? 0.2 : 1);   // the first rounds of a burst stay tight
+    this.penalty = this._baseInaccuracy() + this.firePen;
 
     // --- hitscan
     const hit = this.raycast(_origin, _dir, 400);

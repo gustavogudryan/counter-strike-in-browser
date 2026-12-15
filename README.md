@@ -25,6 +25,40 @@ Audio engine with occlusion, GTAO, bloom, sun shafts and custom stable PCF
 shadows, at 60 fps on an RTX 4060 at 1080p. There is no touch scheme, so it will
 not play on a phone.
 
+## Mata-mata na LAN
+
+O modo padrão agora é deathmatch (todos contra todos) no A-site, com o personagem SWAT do Mixamo.
+
+```bash
+npm install
+npm run lan            # faz o build e sobe o servidor na porta 27050
+```
+
+O console lista um endereço por placa de rede, incluindo o do Radmin VPN ou Hamachi (`26.x` / `25.x`).
+Quem está na mesma rede abre o `http://192.168.x.x:27050/`; amigos de fora conectados pelo
+Radmin/Hamachi abrem o `http://26.x.x.x:27050/`. Na primeira vez, o Windows pergunta sobre o
+firewall: permita o Node.js em redes privadas **e públicas** (Radmin e Hamachi contam como públicas).
+
+Em HTTP, o navegador não deixa o jogo segurar o Ctrl+W. Se apertar sem querer, a página pergunta
+antes de fechar. Quem preferir pode usar a porta HTTPS opcional (`https://<ip>:27051/`, aceitando o
+certificado autoassinado uma vez), onde o Ctrl+W fica no jogo.
+
+- Primeiro a 30 abates ou 10 minutos (`FRAGS=50 MINUTES=15 npm run lan:serve` muda).
+  Renascimento em 3 s, escondido e longe dos inimigos, com 2 s de proteção (atirar cancela).
+- Mapa: escolha na tela inicial (na LAN troca para todo mundo e reinicia a partida); `MAP=dust2 npm run lan:serve`
+  define o mapa inicial do servidor. Sensibilidade (escala do CS2) também na tela inicial.
+- Sem servidor (por exemplo `npm run dev` ou GitHub Pages), o jogo roda offline contra 5 bots.
+  `?botcount=0..5` muda a quantidade, `?offline` força o modo offline, e `?mode=round` volta ao
+  round original com bomba.
+- Cada cliente decide os próprios acertos com o que vê na tela; o servidor controla vida, abates,
+  renascimento e relógio. Feito para jogar com amigos, não é anti-cheat.
+- Mapa padrão: **Arena**, um quadrado plano de 40×40 m com caixotes e paredes, 4 MB
+  (`blender -b --python tools/build_arena_map.py`, depois `npx @gltf-transform/cli` `resize --width 1024
+  --height 1024` e `webp` (sem `quantize`: o colisor não lê posições quantizadas) de `assets_src/dm_arena.glb` para `public/models/dm_arena.webp.glb`).
+  `?map=dust2` abre o A-site antigo.
+- `node tools/convert_swat.mjs` (com `npm run dev` rodando) gera `public/models/swat.glb` a partir
+  de `assets_src/characters/Swat.fbx` e `assets_src/anim/*.fbx`.
+
 ## Running it locally
 
 ```bash
@@ -62,10 +96,11 @@ and `tools/fetch_textures.py` uses the public Poly Haven API.
 | `W` `A` `S` `D` | Move |
 | Mouse | Look |
 | Left click | Fire, or knife slash |
-| Right click | AK: aim down sights. AWP: scope, two zoom levels, then back out. Knife: heavy stab |
+| Right click | AWP: scope, two zoom levels, then back out. Knife: heavy stab |
 | `Space` | Jump |
-| `Shift` / `C` | Crouch |
-| `Ctrl` | Walk |
+| `Ctrl` / `C` | Crouch |
+| `Shift` | Walk |
+| `Tab` (hold) | Scoreboard |
 | `1` `2` `3` | AK-47 / AWP / knife |
 | `Q` | Last weapon |
 | Mouse wheel | Cycle weapons |

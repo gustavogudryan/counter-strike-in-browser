@@ -1,0 +1,10 @@
+import { chromium } from 'playwright';
+import { writeFileSync } from 'node:fs';
+const [t0 = 0, t1 = 33.5, n = 48, out = '_shots/dm/knife_sheet.jpg'] = process.argv.slice(2);
+const b = await chromium.launch({ channel: 'msedge', args: ['--use-gl=angle', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const p = await b.newPage({ viewport: { width: 1600, height: 1200 } });
+p.on('pageerror', (e) => console.log('err', e.message));
+await p.goto((process.env.DEV_URL || 'http://localhost:5188') + '/tools/knife_sheet.html'); await p.waitForFunction(() => window.ready);
+const url = await p.evaluate(([a, z, k]) => window.sheet(+a, +z, +k), [t0, t1, n]);
+writeFileSync(out, Buffer.from(url.split(',')[1], 'base64')); console.log('ok', out);
+await b.close();

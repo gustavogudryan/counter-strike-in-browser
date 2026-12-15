@@ -23,7 +23,9 @@ export default defineConfig(({ mode }) => {
   root: '.',
   base,
   publicDir: 'public',
-  server: { port: 5188, strictPort: true, open: false },
+  // assets_src/ is still served (the tools/convert_*.html pages read the FBX from it) but not watched: copying a large
+  // FBX in while the dev server ran crashed it with EBUSY
+  server: { port: 5188, strictPort: true, open: false, watch: { ignored: ['**/assets_src/**', '**/_shots/**'] } },
   build: { outDir: 'dist', target: 'esnext' },
   };
 });

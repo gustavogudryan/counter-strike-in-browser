@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RENDER } from './Constants.js';
+import { RENDER, QUALITY } from './Constants.js';
 import { RenderScale } from './RenderScale.js';
 import { assignDepthMaterials } from '../level/ShadowDepth.js';
 import { installStablePCF } from '../level/ShadowFilter.js';
@@ -23,6 +23,8 @@ import { BotManager } from '../ai/BotManager.js';
 import { PostFX } from '../fx/PostFX.js';
 import { Bomb } from '../gameplay/Bomb.js';
 import { Round } from '../gameplay/Round.js';
+import { Deathmatch } from '../gameplay/Deathmatch.js';
+import { Net } from '../net/Net.js';
 import { state } from './GameState.js';
 import { HUD } from '../ui/HUD.js';
 import { Audio } from '../systems/Audio.js';
@@ -32,14 +34,14 @@ export class Game {
   constructor(canvas) {
     this.canvas = canvas;
     this.bus = bus; this.Events = Events; this.state = state;   // same instances for debug/test scripts
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: QUALITY.antialias, powerPreference: 'high-performance', stencil: false });
     // adaptive render scale (independent of DPR): 1.25 to start, 1.0..1.5 by GPU frame time (see RenderScale); ?scale= pins it
     this.scale = new RenderScale(this.renderer, { min: RENDER.MIN_PIXEL_RATIO, max: RENDER.MAX_PIXEL_RATIO, start: RENDER.START_PIXEL_RATIO, override: RenderScale.fromUrl(), onChange: () => this._resize() });
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = RENDER.EXPOSURE;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = QUALITY.shadow > 0;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;   // PCFSoftShadowMap is deprecated and falls back to this anyway
     // three r185's PCF rotates its taps per screen pixel (a TAA-style noise we cannot average out): every penumbra and every
     // grazing-lit wall shimmered while moving. Fixed disk + receiver-plane bias instead; must precede the first material compile.
@@ -78,7 +80,7 @@ export class Game {
     const audioLoad = this.audio.load();                     // decode the sound bank while the map streams in
     this.map = await new MapLoader(this.scene, this.renderer).load(onProgress);
     const texUpload = this._uploadTextures(this.map.root);   // ~690 MB of map textures go to the GPU in slices while the rest of the assets stream in
-    this.dust = new Dust(this.scene, this.sky, this.camera);
+    this.dust = QUALITY.dust ? new Dust(this.scene, this.sky, this.camera, QUALITY.dust) : { update() {} };
     this.decals = await new Decals(this.scene).load(this.map.markers.decals);
 
     this.input = new Input(this.canvas);
@@ -95,13 +97,17 @@ export class Game {
     this.bomb = await new Bomb(this).load();
     this.bots = await new BotManager(this).load();
     this.spotter = new Spotter(this);                        // player-side "enemy spotted" perception (radio lines via Sfx)
-    this.round = new Round(this);
+    const classic = new URLSearchParams(location.search).get('mode') === 'round';
+    this.round = classic ? new Round(this) : new Deathmatch(this);
+    if (classic) state.mode = 'round';
     this.hud = new HUD(this);
     await audioLoad;
     this.sfx = new Sfx(this, this.audio);
+    this.net = new Net(this);
+    if (!classic) await this.net.connect();                  // LAN server (server/lan.mjs) on this host? else offline vs bots
     this.round.start();
     this.round.spawnPlayer();
-    this.bots.spawnTeam();
+    if (classic) this.bots.spawnTeam();
     this.scopeEl = document.getElementById('scope');
 
     // debug fly camera for review screenshots (window.__view). Disabled during play.
@@ -179,7 +185,7 @@ export class Game {
     const t = [performance.now()], lap = () => t.push(performance.now());
     const progs = () => r.info.programs.length;
     try {
-      r.setRenderTarget(this.post.composer.renderTarget1);    // main scene: the HDR-target variants are the ones the RenderPass uses
+      r.setRenderTarget(this.post.composer?.renderTarget1 ?? null);   // main scene: the HDR-target variants are the ones the RenderPass uses (canvas when the post chain is off)
       await r.compileAsync(this.scene, this.camera); lap();
       r.setRenderTarget(null);
       await r.compileAsync(this.vm.scene, this.vm.camera); lap();
@@ -237,6 +243,7 @@ export class Game {
     }
     this.input.endFrame();
     this.round.update(dt);
+    this.net.update(dt);
     if (this.mode === 'play' || this.botsInFly) this.bots.update(dt);
     else this.bots.updateDropped(dt);                          // fly cam freezes the AI, not a rifle that is still falling
     if (this.mode === 'play') this.spotter.update(dt);

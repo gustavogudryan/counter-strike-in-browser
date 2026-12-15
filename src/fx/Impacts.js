@@ -29,8 +29,9 @@ export class Impacts {
   constructor(scene, particles, map) {
     this.scene = scene; this.fx = particles; this.map = map;
     this.holes = this._makeDecalPool(makeHoleAtlas(), 4, 3, 256, 5);   // holes never shrink below ~5 px: a 4 cm hole at 10 m is 3 px and mips it to nothing
-    this.blood = this._makeDecalPool(makeSplatAtlas(), 2, 2, 128);
-    this.pools = this._makeDecalPool(makePoolAtlas(), 2, 1, 24);
+    this.blood = this._makeDecalPool(makeSplatAtlas(), 2, 2, 128); this.blood.life = 12;   // deathmatch: blood dries off after a while
+    this.pools = this._makeDecalPool(makePoolAtlas(), 2, 1, 24); this.pools.life = 20;
+    this.clock = 0; this._fadeT = 0;
     this.growing = [];                       // blood pools still spreading: { pool, i, t, dur, size, pos, quat }
     this.pendingPools = [];                  // corpses waiting to settle before the pool appears
     this.tracers = this._makeTracers(32);
@@ -38,7 +39,10 @@ export class Impacts {
     bus.on(Events.WEAPON_FIRE, (e) => {
       if (e.melee) return;
       const end = e.hit ? e.hit.point : _a.copy(e.muzzle).addScaledVector(e.dir, 300);
-      this.tracer(e.muzzle, end);
+      // The player's own rounds: in first person the path is nearly end-on, so a travelling streak is on screen for less
+      // than a frame. Instead the whole muzzle -> impact line is drawn at once and fades out over ~70 ms (4 frames),
+      // brighter (into the bloom) than the bots' tracers: the spray reads on screen.
+      this.tracer(e.muzzle, end, true, { px: 3.5, bright: 2.6, flash: 0.07 });
     });
     bus.on(Events.BOT_DEATH, (e) => { if (e.bot) this.pendingPools.push({ bot: e.bot, t: 0.55, headshot: !!e.headshot }); });
   }
@@ -86,7 +90,7 @@ export class Impacts {
     _m.makeScale(0, 0, 0); for (let i = 0; i < n; i++) mesh.setMatrixAt(i, _m);
     mesh.instanceMatrix.needsUpdate = true;
     this.scene.add(mesh);
-    return { mesh, n, tile, tiles: cols * rows, cols, cursor: 0 };
+    return { mesh, n, tile, tiles: cols * rows, cols, cursor: 0, born: new Float32Array(n).fill(-1), life: 0 };
   }
 
   /** Place decal `i` of a pool: quad in the surface plane at `point`, rolled by `rot` about the normal. */
@@ -97,6 +101,7 @@ export class Impacts {
     _s.setScalar(scale);
     _m.compose(_p, _q, _s);
     pool.mesh.setMatrixAt(i, _m); pool.mesh.instanceMatrix.needsUpdate = true;
+    pool.born[i] = this.clock;   // (re)placed = fresh: a growing pool's life counts from its last growth step
     pool.tile.setX(i, tileIdx); pool.tile.needsUpdate = true;
     if (tint) { pool.mesh.instanceColor.setXYZ(i, tint[0], tint[1], tint[2]); pool.mesh.instanceColor.needsUpdate = true; }
   }
@@ -282,12 +287,12 @@ export class Impacts {
     mesh.onBeforeRender = (r, scene) => { if (scene.overrideMaterial) geo.setDrawRange(0, 0); };
     mesh.onAfterRender = (r, scene) => { if (scene.overrideMaterial) geo.setDrawRange(0, Infinity); };
     this.scene.add(mesh);
-    const items = Array.from({ length: n }, () => ({ alive: false, a: new THREE.Vector3(), d: new THREE.Vector3(), L: 0, start: 0, head: 0, tail: 0, speed: 0, streak: 0 }));
+    const items = Array.from({ length: n }, () => ({ alive: false, a: new THREE.Vector3(), d: new THREE.Vector3(), L: 0, start: 0, head: 0, tail: 0, speed: 0, streak: 0, px: 1, bright: 1 }));
     return { mesh, pos, col, n, items, cursor: 0, camera: null };
   }
 
   /** Fire a tracer from muzzle `a` to impact `b` (world), plus the muzzle smoke puff. Shared by the player and the bots. */
-  tracer(a, b, smoke = true) {
+  tracer(a, b, smoke = true, { px = 2.5, bright = 1, time = 0.04, streak = [1.2, 4.0], flash = 0 } = {}) {
     const t = this.tracers, it = t.items[t.cursor]; t.cursor = (t.cursor + 1) % t.n;
     it.d.copy(b).sub(a); const L = it.d.length(); if (L < 1.5) return;
     it.d.divideScalar(L);
@@ -296,8 +301,10 @@ export class Impacts {
     // start just ahead of the muzzle: in first person the path is almost end-on, so only its first metres have any screen
     // length - the streak has to leave from the gun to be seen at all (it fades in over the first 0.3 m, see update)
     it.head = it.tail = it.start = Math.min(0.25, L * 0.1);
-    it.speed = THREE.MathUtils.clamp(L / 0.04, 250, 900);
-    it.streak = THREE.MathUtils.clamp(L * 0.3, 1.2, 4.0);
+    it.speed = THREE.MathUtils.clamp(L / time, 120, 900);
+    it.streak = THREE.MathUtils.clamp(L * 0.3, streak[0], streak[1]);
+    it.px = px / 2.5; it.bright = bright;
+    it.even = flash > 0; it.age = 0; it.life = flash;        // flash (player): the whole line at once, even brightness, fading out
   }
 
   /** 2-3 thin smoke wisps at the muzzle, drifting forward and up for ~0.6 s. */
@@ -310,8 +317,24 @@ export class Impacts {
     }
   }
 
+  /** Decals with a lifetime (blood): past `life` s they shrink to nothing over 1.5 s (checked 5x a second). */
+  _expire(pool) {
+    const FADE = 1.5; let dirty = false;
+    for (let i = 0; i < pool.n; i++) {
+      const b = pool.born[i]; if (b < 0) continue;
+      const age = this.clock - b - pool.life; if (age < 0) continue;
+      pool.mesh.getMatrixAt(i, _m); _m.decompose(_p, _q, _s);
+      if (age >= FADE || _s.x < 1e-3) { _m.makeScale(0, 0, 0); pool.born[i] = -1; }
+      else { _s.multiplyScalar(0.72); _m.compose(_p, _q, _s); }   // ~7 ticks of 0.2 s: dries down to nothing
+      pool.mesh.setMatrixAt(i, _m); dirty = true;
+    }
+    if (dirty) pool.mesh.instanceMatrix.needsUpdate = true;
+  }
+
   /** Per-frame: tracer flight, blood-pool growth, corpses waiting for their pool. `camera` is needed for the billboarding. */
   update(dt, camera) {
+    this.clock += dt; this._fadeT -= dt;
+    if (this._fadeT <= 0) { this._fadeT = 0.2; this._expire(this.blood); this._expire(this.pools); }
     const t = this.tracers, P = t.pos, C = t.col;
     const cam = camera || (this._cam ||= this.scene.getObjectByProperty('isPerspectiveCamera', true));   // Game parents the main camera to the scene
     const camPos = cam ? cam.getWorldPosition(_c) : _c.set(0, 0, 0);
@@ -321,15 +344,20 @@ export class Impacts {
     for (let i = 0; i < t.n; i++) {
       const it = t.items[i]; if (!it.alive) continue;
       dirty = true;
-      it.head = Math.min(it.L, it.head + it.speed * dt);
-      it.tail = Math.max(it.tail, it.head - it.streak);
-      if (it.head >= it.L) it.tail += it.speed * dt;          // head arrived: the streak runs into the wall
-      if (it.tail >= it.L - 1e-3) { it.alive = false; P.fill(0, i * 12, i * 12 + 12); continue; }
+      if (it.even) {
+        it.age += dt; if (it.age >= it.life) { it.alive = false; P.fill(0, i * 12, i * 12 + 12); continue; }
+        it.head = it.L;
+      } else {
+        it.head = Math.min(it.L, it.head + it.speed * dt);
+        it.tail = Math.max(it.tail, it.head - it.streak);
+        if (it.head >= it.L) it.tail += it.speed * dt;          // head arrived: the streak runs into the wall
+        if (it.tail >= it.L - 1e-3) { it.alive = false; P.fill(0, i * 12, i * 12 + 12); continue; }
+      }
       _a.copy(it.a).addScaledVector(it.d, it.tail); _b.copy(it.a).addScaledVector(it.d, it.head);
       _side.copy(_b).sub(camPos).cross(it.d).normalize();
-      const wh = 0.5 * pxK * _b.distanceTo(camPos), wt = 0.5 * pxK * _a.distanceTo(camPos) * 0.35;   // half-widths
+      const wh = 0.5 * pxK * it.px * _b.distanceTo(camPos), wt = 0.5 * pxK * it.px * _a.distanceTo(camPos) * (it.even ? 0.8 : 0.35);   // half-widths
       // fade in over the first 0.3 m (no full-bright pop at the muzzle) and out as the streak runs into the surface
-      const fade = Math.min(1, (it.head - it.start) / 0.3) * (it.head >= it.L ? Math.max(0, 1 - (it.tail - (it.L - it.streak)) / it.streak) : 1);
+      const fade = it.even ? 1 - it.age / it.life : Math.min(1, (it.head - it.start) / 0.3) * (it.head >= it.L ? Math.max(0, 1 - (it.tail - (it.L - it.streak)) / it.streak) : 1);
       const ah = 0.75 * fade;
       const o = i * 12;
       P[o] = _a.x - _side.x * wt; P[o + 1] = _a.y - _side.y * wt; P[o + 2] = _a.z - _side.z * wt;
@@ -337,7 +365,8 @@ export class Impacts {
       P[o + 6] = _b.x - _side.x * wh; P[o + 7] = _b.y - _side.y * wh; P[o + 8] = _b.z - _side.z * wh;
       P[o + 9] = _b.x + _side.x * wh; P[o + 10] = _b.y + _side.y * wh; P[o + 11] = _b.z + _side.z * wh;
       const c = i * 16;
-      for (let k = 0; k < 4; k++) { C[c + k * 4] = 1.0; C[c + k * 4 + 1] = 0.86; C[c + k * 4 + 2] = 0.55; C[c + k * 4 + 3] = k < 2 ? 0 : ah; }
+      const br = it.bright;
+      for (let k = 0; k < 4; k++) { C[c + k * 4] = 1.0 * br; C[c + k * 4 + 1] = 0.86 * br; C[c + k * 4 + 2] = 0.55 * br; C[c + k * 4 + 3] = k < 2 ? (it.even ? ah * 0.8 : 0) : ah; }
     }
     if (dirty) { t.mesh.geometry.attributes.position.needsUpdate = true; t.mesh.geometry.attributes.aColor.needsUpdate = true; }
 

@@ -104,18 +104,18 @@ export class Input {
 Input.SENS_KEY = 'cs2.sens';
 /**
  * Action -> key codes. This is the ONE place a binding lives; Player / Cheats ask `input.action('crouch')` etc.
- * Shift = crouch and Ctrl = slow walk (the reverse of the CS2 default), both left and right variants. Noclip fly keeps
+ * CS2 defaults: Ctrl (or C) = crouch, Shift = slow walk, both left and right variants. Noclip fly keeps
  * Space / Ctrl = up / down and Shift = 3x speed (Player._fly ignores the stance, so crouch never fights it).
  */
 Input.BINDS = Object.freeze({
-  crouch: ['ShiftLeft', 'ShiftRight', 'KeyC'],
-  walk: ['ControlLeft', 'ControlRight'],
+  crouch: ['ControlLeft', 'ControlRight', 'KeyC'],
+  walk: ['ShiftLeft', 'ShiftRight'],
   flyUp: ['Space'],
   flyDown: ['ControlLeft', 'ControlRight'],
   flyFast: ['ShiftLeft', 'ShiftRight'],
 });
 /** Every key the game reads (movement + the raw codes Weapons / Bomb check); their browser defaults are suppressed while locked. */
 Input.GAME_KEYS = new Set([
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'Tab', 'KeyC', 'KeyE', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Digit3',
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'Tab', 'KeyC', 'KeyE', 'KeyR', 'KeyQ', 'KeyF', 'Digit1', 'Digit2', 'Digit3',
   ...Object.values(Input.BINDS).flat(),
 ]);

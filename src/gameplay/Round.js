@@ -50,8 +50,8 @@ export class Round {
       if (state.player.hasBomb) { game.bomb.drop(game.player.position); }
       this._end('T', BRAND.ctEliminated);
     });
-    bus.on(Events.BOMB_DEFUSED, () => this._end('CT', 'Bomb defused'));
-    bus.on(Events.BOMB_EXPLODED, () => this._end('T', 'Target bombed'));
+    bus.on(Events.BOMB_DEFUSED, () => this._end('CT', 'Bomba desarmada'));
+    bus.on(Events.BOMB_EXPLODED, () => this._end('T', 'Alvo destruído'));
     this.botKills = {};
     bus.on(Events.PLAYER_DAMAGE, (e) => { if (e.attackerName && e.weapon !== 'c4') this.lastAttacker = e.attackerName; });
   }
@@ -127,7 +127,7 @@ export class Round {
     const botsDead = state.bots.length && g.bots.alive.length === 0;
     if (state.phase === 'live') {
       state.roundTime = Math.max(0, state.roundTime - dt);
-      if (state.roundTime <= 0) { this._end('CT', 'Time ran out'); return; }
+      if (state.roundTime <= 0) { this._end('CT', 'O tempo acabou'); return; }
       if (botsDead) { this._end(state.side === 't' ? 'T' : 'CT', state.side === 't' ? BRAND.ctEliminated : BRAND.tEliminated); return; }
     }
     // 'planted': the bomb owns the clock; only the bomb events (or the player's death) can end it -- except on T side, where
@@ -155,20 +155,20 @@ export class Round {
     if (state.side === 't') {
       // T side: the player is the T team; the CT bots defuse / hold / kill
       if (winner === 'T') {
-        const txt = reason === 'Target bombed' ? 'for planting the bomb' : `for eliminating ${k} enem${k === 1 ? 'y' : 'ies'}`;
+        const txt = reason === 'Alvo destruído' ? 'por plantar a bomba' : `por eliminar ${k} inimigo${k === 1 ? '' : 's'}`;
         return { name: state.playerName, team: 't', text: txt };
       }
-      if (reason === 'Bomb defused') return { name: state.bomb.defuser || g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'for defusing the bomb' };
-      if (reason === 'Time ran out') return { name: g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'for holding the site' };
-      return { name: this.lastAttacker || g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'for eliminating 1 enemy' };
+      if (reason === 'Bomba desarmada') return { name: state.bomb.defuser || g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'por desarmar a bomba' };
+      if (reason === 'O tempo acabou') return { name: g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'por segurar o bombsite' };
+      return { name: this.lastAttacker || g.bots.alive[0]?.name || BRAND.ct, team: 'ct', text: 'por eliminar 1 inimigo' };
     }
     if (winner === 'CT') {
-      const txt = reason === 'Bomb defused' ? 'for defusing the bomb' : `for eliminating ${k} enem${k === 1 ? 'y' : 'ies'}`;
+      const txt = reason === 'Bomba desarmada' ? 'por desarmar a bomba' : `por eliminar ${k} inimigo${k === 1 ? '' : 's'}`;
       return { name: state.playerName, team: 'ct', text: txt };
     }
-    if (reason === 'Target bombed') { const p = g.bots.bots.find((b) => b.planted) || g.bots.bots.find((b) => !b.hasBomb); return { name: p?.name || BRAND.t, team: 't', text: 'for planting the bomb' }; }
+    if (reason === 'Alvo destruído') { const p = g.bots.bots.find((b) => b.planted) || g.bots.bots.find((b) => !b.hasBomb); return { name: p?.name || BRAND.t, team: 't', text: 'por plantar a bomba' }; }
     const killer = this.lastAttacker || g.bots.alive[0]?.name || BRAND.t;
-    return { name: killer, team: 't', text: 'for eliminating 1 enemy' };
+    return { name: killer, team: 't', text: 'por eliminar 1 inimigo' };
   }
 
   /** Skip the freeze (debug/test scripts). */

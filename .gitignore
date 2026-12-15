@@ -35,3 +35,17 @@ desktop.ini
 .idea/
 .vscode/
 dist-wavedash/
+server/cert.pem
+server/key.pem
+_shots/
+assets_src/dm_arena.glb
+assets_src/_*_opt.glb
+
+# third-party downloads (Mixamo character / animations, the butterfly pack, gun packs): large and under their own
+# licences; the game ships the converted files in public/models (tools/convert_swat.mjs, tools/convert_knife.mjs)
+assets_src/anim/*.fbx
+assets_src/characters/Swat.fbx
+assets_src/fps-butterfly-knife/
+assets_src/ak-47/
+assets_src/awp/
+assets_src/desert-eagle/

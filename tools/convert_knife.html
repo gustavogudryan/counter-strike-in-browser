@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>convert butterfly</title>
+<script type="module">
+// assets_src/fps-butterfly-knife/source/mariposa.fbx -> public/models/butterfly.glb (driven by tools/convert_knife.mjs):
+// the FPS arm skeleton (Mixamo bone names) + the balisong mesh, its texture, and the one long take cut into the clips the
+// viewmodel plays. The FBX's own arm mesh is dropped: ViewModel re-binds the SWAT arms to this skeleton. Authored for a
+// camera at the origin looking down -Z, in centimetres. Cut points were read off a contact sheet (tools/knife_sheet.mjs).
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+const CUTS = { knife_draw: [8.9, 12.9], knife_inspect: [14.0, 22.5], knife_idle: [12.9, 14.0],   // idle: open, handles in the fist (27-30 s held it by the blade)
+  knife_slash: [30.55, 31.9], knife_stab: [31.9, 33.4] };
+const TEX = '/assets_src/fps-butterfly-knife/textures/';
+
+window.convert = async () => {
+  const log = [];
+  const o = await new FBXLoader().loadAsync('/assets_src/fps-butterfly-knife/source/mariposa.fbx');
+  const take = o.animations.reduce((a, b) => (b.tracks.length * b.duration > a.tracks.length * a.duration ? b : a));
+  // drop the FBX arms (any mesh not skinned to the knife bones); keep the balisong. First record the arm mesh's bind pose
+  // (world matrix of every bone at bind, FBX scene space): ViewModel maps the SWAT bind pose onto it, so the SWAT arms follow
+  // this skeleton's motion relative to bind whatever bone axes / scales the Blender round trip left on it.
+  const drop = [], bind = {};
+  o.updateMatrixWorld(true);
+  o.traverse((c) => { if (c.isMesh && !/Cylinder/.test(c.name)) { drop.push(c); if (c.isSkinnedMesh) c.skeleton.bones.forEach((b, i) => { if (!bind[b.name]) bind[b.name] = c.skeleton.boneInverses[i].clone().invert().toArray().map((v) => +v.toFixed(5)); }); } });
+  o.userData.armBind = bind;
+  const rb = new THREE.Matrix4().fromArray(bind.mixamorigRightArm || new THREE.Matrix4().toArray());
+  log.push(`arm bind bones ${Object.keys(bind).length}; RightArm bind pos ${new THREE.Vector3().setFromMatrixPosition(rb).toArray().map((v) => v.toFixed(1))} q ${new THREE.Quaternion().setFromRotationMatrix(rb.clone().extractRotation(rb)).toArray().map((v) => v.toFixed(3))} scale ${new THREE.Vector3().setFromMatrixScale(rb).toArray().map((v) => v.toFixed(2))}`);
+  // keep the FBX arms (their skin is what the animation was made for); textures dropped, ViewModel dresses them as SWAT
+  for (const m of drop) { if (m.isSkinnedMesh && m.geometry.attributes.position.count > 5000) { m.material = new THREE.MeshStandardMaterial({ name: 'fps_arms' }); m.name = 'fps_arms'; } else m.removeFromParent(); }
+  const tl = new THREE.TextureLoader();
+  const map = await tl.loadAsync(TEX + 'Balisong_Tex.png'); map.colorSpace = THREE.SRGBColorSpace; map.flipY = true;
+  const nrm = await tl.loadAsync(TEX + 'Balisong_Tex_NORMAL.png');
+  o.traverse((c) => { if (c.isMesh && c.name !== 'fps_arms') { c.material = new THREE.MeshStandardMaterial({ name: 'balisong', map, normalMap: nrm, metalness: 0.75, roughness: 0.35 }); log.push(`knife mesh ${c.name} ${c.geometry.attributes.position.count} verts`); } });
+  const tracks = take.tracks.filter((t) => t.name.endsWith('.quaternion') || t.name.endsWith('.position'));
+  const full = new THREE.AnimationClip('take', take.duration, tracks);
+  // Cut by resampling every track at 30 fps over [a, b] (AnimationUtils.subclip drops tracks with no key inside the range:
+  // the fingers have sparse keys, so the idle came out with every finger back at rest -- an open hand off the knife)
+  const cutClip = (name, a, b) => {
+    const n = Math.max(2, Math.round((b - a) * 30) + 1), out = [];
+    for (const t of tracks) {
+      const ip = t.createInterpolant(), size = t.getValueSize(), times = new Float32Array(n), vals = new Float32Array(n * size);
+      for (let i = 0; i < n; i++) { const tt = a + (b - a) * i / (n - 1); times[i] = tt - a; vals.set(ip.evaluate(tt), i * size); }
+      out.push(new t.constructor(t.name, times, vals));
+    }
+    const c = new THREE.AnimationClip(name, b - a, out); c.optimize(); return c;
+  };
+  const clips = Object.entries(CUTS).map(([name, [a, b]]) => { const c = cutClip(name, a, b); log.push(`${name}: ${c.duration.toFixed(2)} s, ${c.tracks.length} tracks`); return c; });
+  const glb = await new GLTFExporter().parseAsync(o, { binary: true, animations: clips, maxTextureSize: 1024, onlyVisible: false });
+  const bytes = new Uint8Array(glb); let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return { b64: btoa(s), log };
+};
+window.ready = true;
+</script>

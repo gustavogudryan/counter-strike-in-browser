@@ -7,7 +7,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { SUN } from '../core/Constants.js';
+import { SUN, QUALITY } from '../core/Constants.js';
 
 /**
  * Scene post pipeline: MSAA HDR render -> GTAO (contact/corner occlusion the single sun+hemi rig
@@ -176,19 +176,22 @@ class DepthGTAOPass extends GTAOPass {
 export class PostFX {
   constructor(renderer, scene, camera, options = optionsFromUrl()) {
     this.renderer = renderer; this.scene = scene; this.camera = camera;
-    this.enabled = true; this.options = options;
+    this.enabled = QUALITY.post; this.options = options;
+    if (!this.enabled) return;                            // low / potato quality: the scene draws straight to the canvas (ACES + sRGB there)
+    if (!QUALITY.msaa && options.aa === 'msaa') options.aa = 'none';
     const css = renderer.getSize(new THREE.Vector2()), pr = renderer.getPixelRatio();
     const size = css.clone().multiplyScalar(pr).floor();
     // scene depth as a texture (ao='depth'): GTAO reads it, so no second geometry pass is needed. With MSAA the depth is
     // resolved into it by blit (one sample per pixel: fine for AO, not for a sky mask — the sun shafts use alpha instead).
     // The composer clones the target (and its DepthTexture) for its second buffer.
     const depthTexture = options.ao === 'depth' ? new THREE.DepthTexture(size.x, size.y, THREE.FloatType) : null;
-    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: options.aa === 'msaa' ? 4 : 0, ...(depthTexture && { depthTexture }) });
+    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: options.aa === 'msaa' ? QUALITY.msaa : 0, ...(depthTexture && { depthTexture }) });
     this.composer = new EffectComposer(renderer, target);
     // EffectComposer takes the target's *device* size as its CSS size, so setPixelRatio alone would square the ratio (3000 px wide at 1.25)
     this.composer.setPixelRatio(pr); this.composer.setSize(css.x, css.y);
     this.composer.addPass(new RenderPass(scene, camera));
     this.aoScale = options.aoScale;                       // AO resolution relative to the render target
+    if (QUALITY.ao) {
     this.ao = new (depthTexture ? DepthGTAOPass : GTAOPass)(scene, camera, Math.floor(size.x * this.aoScale), Math.floor(size.y * this.aoScale));
     this.ao.output = GTAOPass.OUTPUT.Default;
     this.ao.blendIntensity = 1.0;
@@ -196,10 +199,13 @@ export class PostFX {
     this.ao.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.3, scale: 3.0, samples: options.aoSamples, distanceFallOff: 1.0, screenSpaceRadius: false });
     this.ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 16 });
     this.composer.addPass(this.ao);
+    }
     // sun shafts: mask + radial blur off the scene's sky alpha (no extra geometry pass); composited in the grade
     this.shaftScale = options.shaftScale;
-    this.shafts = new SunShaftsPass(camera, new THREE.Vector3(...SUN.DIR), Math.floor(size.x * this.shaftScale), Math.floor(size.y * this.shaftScale));
-    this.composer.addPass(this.shafts);
+    if (QUALITY.shafts) {
+      this.shafts = new SunShaftsPass(camera, new THREE.Vector3(...SUN.DIR), Math.floor(size.x * this.shaftScale), Math.floor(size.y * this.shaftScale));
+      this.composer.addPass(this.shafts);
+    }
     // HDR bloom (pre-tonemap, linear): threshold sits above lit plaster (~1.5-2.5) so only the sun glow / disc,
     // muzzle flashes and the C4 blast bleed — the sky glows near the sun, walls stay crisp
     this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.floor(size.x / 2), Math.floor(size.y / 2)), 0.42, 0.55, 2.6);
@@ -207,10 +213,10 @@ export class PostFX {
     this.composer.addPass(new OutputPass());
     if (options.aa === 'smaa') { this.smaa = new SMAAPass(); this.composer.addPass(this.smaa); }   // on the tone-mapped image, before the grade's sharpen/grain
     this.grade = new ShaderPass(GradeShader);
-    this.grade.uniforms.tShafts.value = this.shafts.rtB.texture;
+    this.grade.uniforms.tShafts.value = this.shafts?.rtB.texture ?? null;
     this.grade.uniforms.cameraNear.value = camera.near; this.grade.uniforms.cameraFar.value = camera.far;
-    this.grade.uniforms.tDepth.value = this.ao.depthTexture;      // ao='depth': the texture alternates with the composer buffers — DepthGTAOPass re-points it
-    this.ao.onDepthTexture = (d) => { this.grade.uniforms.tDepth.value = d; };
+    this.grade.uniforms.tDepth.value = this.ao?.depthTexture ?? null;      // ao='depth': the texture alternates with the composer buffers — DepthGTAOPass re-points it
+    if (this.ao) this.ao.onDepthTexture = (d) => { this.grade.uniforms.tDepth.value = d; };
     this.shaftStrength = 0.26;
     this.composer.addPass(this.grade);
     this.time = 0;
@@ -218,22 +224,23 @@ export class PostFX {
   }
 
   setSize(w, h) {
+    if (!this.composer) return;
     const pr = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(pr);                    // the render scale can change at runtime (RenderScale)
     this.composer.setSize(w, h);
-    this.ao.setSize(Math.floor(w * pr * this.aoScale), Math.floor(h * pr * this.aoScale));
+    this.ao?.setSize(Math.floor(w * pr * this.aoScale), Math.floor(h * pr * this.aoScale));
     this.bloom.setSize(Math.floor(w * pr), Math.floor(h * pr));          // UnrealBloomPass halves internally: half-res mip chain (the tuned look)
-    this.shafts.setSize(Math.floor(w * pr * this.shaftScale), Math.floor(h * pr * this.shaftScale));
+    this.shafts?.setSize(Math.floor(w * pr * this.shaftScale), Math.floor(h * pr * this.shaftScale));
     this.grade.uniforms.texel.value.set(1 / Math.floor(w * pr), 1 / Math.floor(h * pr));
   }
 
   /** White-out strength (0..1) for the C4 blast; decays in Game. */
-  setFlash(v) { this.grade.uniforms.flash.value = v; }
+  setFlash(v) { if (this.grade) this.grade.uniforms.flash.value = v; }
 
   render(dt = 1 / 60) {
     if (!this.enabled) { this.renderer.render(this.scene, this.camera); return; }
     this.time += dt; this.grade.uniforms.time.value = this.time;
-    this.grade.uniforms.shafts.value = this.shaftStrength * this.shafts.updateSun();
+    this.grade.uniforms.shafts.value = this.shafts ? this.shaftStrength * this.shafts.updateSun() : 0;
     this.composer.render();
   }
 }

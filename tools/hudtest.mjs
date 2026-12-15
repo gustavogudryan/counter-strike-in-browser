@@ -2,7 +2,7 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 fs.mkdirSync('_shots/hud', { recursive: true });
-const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || 'msedge', args: ['--use-gl=angle', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
 const errors = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 const shot = async (n) => { console.log(n, await page.evaluate(() => window.__state && `${window.__state.phase} planted=${window.__game.bomb.planted} alive=${window.__state.player.alive}`)); return page.screenshot({ path: `_shots/hud/${n}.jpg`, quality: 88 }); };

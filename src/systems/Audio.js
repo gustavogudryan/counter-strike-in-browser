@@ -199,7 +199,7 @@ export class Audio {
     if (this.ambient) return;
     if (!this.ctx) { this._ambientPending = true; return; }   // starts as soon as the first gesture creates the context
     const c = this.ctx, layers = [];
-    for (const [id, vol, lfoHz, depth] of [['amb_wind', 1.0, 0.07, 0.22], ['amb_wind2', 0.28, 0.043, 0.4], ['amb_city', 0.12, 0.021, 0.3]]) {
+    for (const [id, vol, lfoHz, depth] of [['amb_wind', 0.07, 0.07, 0.22], ['amb_city', 0.08, 0.021, 0.3]]) {
       const h = this.play(id, { loop: true, bus: 'amb', vol: 0.0 });
       if (!h) continue;
       h.gain.gain.setTargetAtTime(vol, c.currentTime, 1.5 + layers.length);

@@ -16,6 +16,10 @@ export const state = {
   round: 1,
   playerName: BRAND.playerName,
   mvp: null,              // { name, text } filled at round end
+  mode: 'dm',             // 'dm' (Deathmatch.js, default) | 'round' (?mode=round: the original one-bombsite round)
+  board: [],              // deathmatch scoreboard [{name, k, d, me, ping}], most kills first
+  fragLimit: 30,
+  respawnIn: 0,           // seconds until the local player respawns (deathmatch)
 };
 
 /**

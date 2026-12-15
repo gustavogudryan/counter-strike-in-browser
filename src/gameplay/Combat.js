@@ -30,18 +30,33 @@ export class Combat {
       if (armored) { const r = applyArmor(raw, e.def.armorPen, ent.armor); amount = r.hp; ent.armor = Math.max(0, ent.armor - r.armorLoss); }
       else amount = Math.round(raw);
     }
+    if (part === 'head' && !e.melee) amount = Math.max(amount, 100);   // a headshot always kills (asked for; CS2's helmet AK one-tap without the edge cases)
     ent.takeDamage({ amount, part, dir: e.dir, point: h.point, shooter: e.shooter, weapon: e.weapon, headshot: part === 'head' });
   }
 
   /** Damage to the local player (from bots). */
   damagePlayer({ amount, dir, attacker, weapon, part = 'chest', armorPen = 0.775 }) {
-    const p = state.player; if (!p.alive) return;
+    const p = state.player; if (!p.alive || p.protectT > 0) return;   // deathmatch spawn protection
     let dmg = amount;
     const armored = p.armor > 0 && part !== 'leg';   // the player always has a helmet
     if (armored) { const r = applyArmor(amount, armorPen, p.armor); dmg = r.hp; p.armor = Math.max(0, p.armor - r.armorLoss); }
+    if (part === 'head') dmg = Math.max(dmg, 100);
     p.hp = Math.max(0, p.hp - dmg);
     // `attacker` may be a Bot (object) or a label ('C4'); HUD/round text always want the display name
     const attackerName = typeof attacker === 'string' ? attacker : (attacker?.name ?? BRAND.t);
+    this._hurt({ amount, dmg, dir, attacker, attackerName, weapon, part, armored });
+  }
+
+  /** LAN: the server already resolved the hit (hp / armour are its numbers); same feedback as a local hit. */
+  netDamage({ hp, armor, amount, dir, attacker, attackerName, weapon, part = 'chest' }) {
+    const p = state.player; if (!p.alive) return;
+    const armored = armor < p.armor || (p.armor > 0 && part !== 'leg');
+    p.hp = hp; p.armor = armor;
+    this._hurt({ amount, dmg: amount, dir, attacker, attackerName, weapon, part, armored });
+  }
+
+  _hurt({ amount, dmg, dir, attacker, attackerName, weapon, part, armored }) {
+    const p = state.player;
     bus.emit(Events.PLAYER_DAMAGE, { amount: dmg, dir, attacker, attackerName, weapon, part, hp: p.hp });
     const pl = this.game.player;
     // tagging (CS2 m_flFlinchVelocityModifier): a hit caps run speed at 40 % (big hit) / 55 % of max for the weapon that hit

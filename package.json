@@ -8,14 +8,17 @@
     "build": "vite build",
     "build:pages": "vite build --base /counter-strike-in-browser/",
     "preview": "vite preview --port 5189",
-    "build:wavedash": "vite build --mode wavedash --base ./ --outDir dist-wavedash"
+    "build:wavedash": "vite build --mode wavedash --base ./ --outDir dist-wavedash",
+    "lan": "vite build && node server/lan.mjs",
+    "lan:serve": "node server/lan.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "three": "^0.185.1",
-    "three-mesh-bvh": "^0.9.14"
+    "three-mesh-bvh": "^0.9.14",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "playwright": "^1.63.0",

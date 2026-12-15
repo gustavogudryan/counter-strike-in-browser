@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="margin:0;background:#556">
+<canvas id="c" width="1600" height="1200"></canvas>
+<script type="module">
+// Contact sheet of mariposa.fbx's one long take: 48 frames, FPS camera at the origin, so the timeline's segments
+// (draw / idle / slash / stab / inspect) can be read off by eye. Driven by tools/knife_sheet.mjs.
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+const r = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), preserveDrawingBuffer: true });
+r.setScissorTest(true);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x556070);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.5)); const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(1, 2, 1); scene.add(sun);
+const cam = new THREE.PerspectiveCamera(70, 200 / 150, 0.5, 500);
+window.sheet = async (t0 = 0, t1 = 33.5, n = 48) => {
+  const o = await new FBXLoader().loadAsync('/assets_src/fps-butterfly-knife/source/mariposa.fbx');
+  scene.add(o);
+  const tl = new THREE.TextureLoader(), T = '/assets_src/fps-butterfly-knife/textures/';
+  const arm = await tl.loadAsync(T + 'Textura.png'); arm.colorSpace = THREE.SRGBColorSpace;
+  const knife = await tl.loadAsync(T + 'Balisong_Tex.png'); knife.colorSpace = THREE.SRGBColorSpace;
+  o.traverse((c) => { if (c.isMesh) c.material = new THREE.MeshStandardMaterial({ map: /Cylinder/.test(c.name) ? knife : arm, roughness: 0.7, metalness: /Cylinder/.test(c.name) ? 0.6 : 0 }); });
+  const mixer = new THREE.AnimationMixer(o), clip = o.animations[0]; mixer.clipAction(clip).play();
+  const cols = 8, w = 200, h = 150;
+  for (let i = 0; i < n; i++) {
+    const t = t0 + (t1 - t0) * i / (n - 1); mixer.setTime(t);
+    const x = (i % cols) * w, y = 1200 - (Math.floor(i / cols) + 1) * h;
+    r.setViewport(x, y, w, h); r.setScissor(x, y, w, h); r.render(scene, cam);
+  }
+  return document.getElementById('c').toDataURL('image/jpeg', 0.85);
+};
+window.ready = true;
+</script>

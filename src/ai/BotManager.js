@@ -6,14 +6,15 @@ import { bus, Events } from '../core/EventBus.js';
 import { asset } from '../core/Constants.js';
 import { state, nameOf } from '../core/GameState.js';
 import { NavGraph } from './NavGraph.js';
-import { Bot, RIG } from './Bot.js';
+import { Bot, RIG, NEUTRAL_BUILD } from './Bot.js';
+import { RemotePlayer } from './RemotePlayer.js';
 import { makeFlashTexture } from '../gameplay/ViewModel.js';
 import { weaponTextureSets } from '../gameplay/WeaponTextures.js';
 import { applyCloth } from './Cloth.js';
 import { BRAND } from '../brand.js';
 
 const NAMES = BRAND.botNames;
-const VARIANTS = ['mask', 'wrap', 'mask_cap', 'wrap_goggles', 'mask'];
+const VARIANTS = ['swat', 'swat', 'swat', 'swat', 'swat'];   // Mixamo SWAT (tools/convert_swat.mjs); the old bot_*.glb kits are unused
 const LINES = {
   spot: ['Enemy spotted.', 'Enemy spotted.', 'Contact!'],
   hit: ['Taking fire, need backup!', "I'm hit!"],
@@ -128,7 +129,7 @@ export class BotManager {
   async load() {
     const loader = new GLTFLoader();
     for (const v of new Set(VARIANTS)) {
-      const g = await loader.loadAsync(asset(`models/bot_${v}.glb`));
+      const g = await loader.loadAsync(asset(`models/${v}.glb`));
       g.scene.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       g.scene.userData.clips = g.animations;                                       // skinned rig: clips travel with the template
       this.templates[v] = g.scene;
@@ -137,6 +138,10 @@ export class BotManager {
     for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) ak.scene.getObjectByName(n)?.removeFromParent();
     dressWorldGun(ak.scene);
     this.rifle = ak.scene;
+    const awp = await loader.loadAsync(asset('models/awp.glb'));                       // remote players holding the AWP
+    for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) awp.scene.getObjectByName(n)?.removeFromParent();
+    dressWorldGun(awp.scene);
+    this.awp = awp.scene;
     // every material set the game can ever use, built once here (T and CT kit for each slot): a side switch between rounds
     // then swaps materials that already exist, and the CT recolour is a uniform on the same program (Cloth.js), so nothing
     // compiles mid-round whichever side the first round -- the one Game._warmShaders sees -- happens to be
@@ -258,6 +263,54 @@ export class BotManager {
     return cands.length ? this.holdFor(pick(cands)) : null;
   }
 
+  // ------------------------------------------------------------ deathmatch
+  /** Offline deathmatch: `count` roaming bots (Bot._roam), each respawned in place of its corpse by respawnBot(). */
+  spawnDM(count) {
+    this.clear(); this.dm = true; this.team = 't';
+    for (let i = 0; i < Math.min(count, NAMES.length); i++) this.respawnBot(i);
+  }
+
+  respawnBot(i) {
+    const old = this.bots.find((b) => b.slot === i && !b.remote), sp = this.game.round.pickSpawn(true);
+    if (old) { old.respawn(sp.pos, sp.yaw); this._syncState(); this._shadowPending = true; return old; }   // same body: no rebuild hitch
+    const build = buildFor(i);
+    const bot = new Bot(this, { name: NAMES[i], model: this._clone(VARIANTS[i], i, build), profile: ['rusher', 'standard', 'lurker'][i % 3], spawn: sp.pos.clone(), route: [this.nav.nearest(sp.pos)], build });
+    bot.slot = i; bot.yaw = bot.aimYaw = sp.yaw; bot.protectT = 2;
+    this._add(bot);
+    return bot;
+  }
+
+  /** A LAN player's body (RemotePlayer). Same material set as bot slot 0 (one compiled program for everyone). */
+  addRemote(id, name) {
+    const build = { ...NEUTRAL_BUILD, height: 1.8 };
+    const r = new RemotePlayer(this, { id, name, model: this._clone(VARIANTS[0], 0, buildFor(0)), build });
+    this._add(r);
+    return r;
+  }
+  respawnRemote(r) { r.respawn(); this._syncState(); this._shadowPending = true; return r; }   // same body (see Bot.respawn)
+
+  /** A dropped weapon goes back to its owner on respawn: out of the dropped list / scene. */
+  reclaimWeapon(obj) {
+    const i = this.dropped.findIndex((d) => d.obj === obj); if (i >= 0) this.dropped.splice(i, 1);
+    obj.removeFromParent();
+  }
+  _syncState() { state.bots = this.bots.map((x) => ({ id: x.name, name: x.name, alive: x.alive, hp: x.hp })); }
+
+  _add(b) {
+    this.bots.push(b); this.game.weapons.hittables.push(b);
+    assignDepthMaterials(b.group);
+    this._shadowPending = true;
+    state.bots = this.bots.map((x) => ({ id: x.name, name: x.name, alive: x.alive, hp: x.hp }));
+  }
+
+  removeBot(b) {
+    this.game.scene.remove(b.group); b.dispose();
+    const h = this.game.weapons.hittables.indexOf(b); if (h >= 0) this.game.weapons.hittables.splice(h, 1);
+    const i = this.bots.indexOf(b); if (i >= 0) { this.bots.splice(i, 1); this.footAcc.splice(i, 1); }
+    this._shadowPending = true;
+    state.bots = this.bots.map((x) => ({ id: x.name, name: x.name, alive: x.alive, hp: x.hp }));
+  }
+
   clear() {
     this._shadowPending = true;                                            // casters left the scene
     for (const b of this.bots) { this.game.scene.remove(b.group); b.dispose(); const i = this.game.weapons.hittables.indexOf(b); if (i >= 0) this.game.weapons.hittables.splice(i, 1); }
@@ -326,6 +379,7 @@ export class BotManager {
     const w = new THREE.Vector3(-bot.deathDir.z, 0, bot.deathDir.x).multiplyScalar(rnd(4, 8) * (Math.random() < 0.5 ? 1 : -1));
     w.addScaledVector(bot.deathDir, rnd(-3, 3)); w.y = rnd(-2, 2);
     this.dropped.push({ obj: r, v, w, t: 0, rest: false, bounces: 0, settle: null });
+    while (this.dropped.length > 12) this.game.scene.remove(this.dropped.shift().obj);   // deathmatch: corpses' guns would pile up forever
   }
 
   /** Dropped rifles only (Game calls this in fly mode, where the AI is frozen: a weapon mid-fall still has to land). */
@@ -382,7 +436,7 @@ export class BotManager {
     killer = killer === this.game.player || killer === 'player' || killer == null ? 'player' : nameOf(killer);
     bus.emit(Events.BOT_DEATH, { bot, killer, weapon, headshot });
     if (killer === 'player') { state.kills++; this.difficultyNoise = Math.max(0, this.difficultyNoise - 0.08); }
-    state.killfeed.push({ killer: killer === 'player' ? 'You' : killer, victim: bot.name, weapon, headshot, t: performance.now() });
+    state.killfeed.push({ killer: killer === 'player' ? state.playerName : killer, victim: bot.name, weapon, headshot, t: performance.now() });
     bus.emit(Events.KILL, { killer, victim: bot.name, weapon, headshot });
     const alive = this.alive;
     if (alive.length && Math.random() < 0.5) this.callout(pick(alive), 'down');
@@ -433,7 +487,7 @@ export class BotManager {
     this.flashLight.position.copy(e.muzzle).addScaledVector(e.dir, 0.15); this.flashLight.intensity = 3;   // a little ahead of the muzzle: the hands are not inside the hot core
     this.game.impacts.tracer(e.muzzle, e.end);
     if (e.wallHit) this.game.impacts.surfaceHit({ point: e.wallHit.point, normal: e.wallHit.normal, surface: 'concrete' }, e.dir, 1);
-    bus.emit(Events.SOUND, { name: 'ak47_fire_distant', pos: e.muzzle.clone(), bot: e.bot });
+    bus.emit(Events.SOUND, { name: e.weapon === 'awp' ? 'awp_fire_distant' : 'ak47_fire_distant', pos: e.muzzle.clone(), bot: e.bot });
   }
 }
 

@@ -25,8 +25,9 @@ export class Sfx {
     // ---- announcer (ui bus, queued so lines never overlap; ducks the in-world buses while it speaks)
     bus.on(Events.ROUND_START, () => { this._annQ.length = 0; this._saidBackup = false; this._radioCd = {}; });
     bus.on(Events.ROUND_END, (e) => {
+      if (e.winner === 'DM') return;                             // deathmatch end: no team announcer
       // after the win stinger; a bombed site gets a beat for the blast, a dead player a beat for the death sounds
-      const delay = e.reason === 'Target bombed' ? 1.7 : e.playerAlive ? 0.7 : 1.1;
+      const delay = e.reason === 'Alvo destruído' ? 1.7 : e.playerAlive ? 0.7 : 1.1;
       // ROUND_END is emitted from inside the BOMB_DEFUSED dispatch (Round ends the round first); defer one tick so "defused" queues ahead of "win"
       queueMicrotask(() => this._announce(e.winner === 'CT' ? 'ann_ct_win' : 'ann_t_win', delay));
     });
@@ -36,7 +37,11 @@ export class Sfx {
     // ---- the player's own radio (non-positional, quieter than the announcer; _radio swaps in the T lines on T side)
     bus.on(Events.BOMB_DEFUSE_START, (e) => { if (!e.bot) this._radio('ct_defusing', 8); });          // a bot's defuse is its own callout
     bus.on(Events.BOMB_PLANT_START, (e) => { if (e.player) this._radio('ct_defusing', 8); });          // -> "Planting the bomb." (T_RADIO)
-    bus.on(Events.KILL, (e) => { if (e.killer === 'player' && state.phase !== 'over' && Math.random() < 0.6) this._radio('ct_enemy_down', 9, 0.75); });
+    bus.on(Events.KILL, (e) => {
+      if (e.killer !== 'player') return;
+      a.tone(660, 0.07, { vol: 0.22, type: 'triangle' }); a.tone(990, 0.12, { vol: 0.22, type: 'triangle', delay: 0.07 });   // kill confirm
+      if (state.phase !== 'over' && state.mode !== 'dm' && Math.random() < 0.6) this._radio('ct_enemy_down', 9, 0.75);
+    });
     bus.on(Events.PLAYER_DAMAGE, (e) => {
       if (e.weapon === 'c4' || this._saidBackup || e.hp <= 0 || e.hp >= 35) return;
       this._saidBackup = true; this._radio('ct_need_backup', 0, 0.7);
@@ -77,7 +82,8 @@ export class Sfx {
         return;
       }
       if (h.surface === 'flesh') {
-        // hit feedback stays understated: the dink is a quiet 2D cue, the body hit is the positional sound
+        if (e.shooter === 'player') a.tone(1750, 0.035, { vol: 0.2, type: 'sine', decay: 0.03 });   // 2D hit confirm tick
+        // the dink is a quiet 2D cue, the body hit is the positional sound
         if (h.part === 'head') { a.play('headshot', { vol: 0.55 }); a.play('impact_flesh', { pos: h.point, vol: 0.5 }); }
         else a.play('impact_flesh', { pos: h.point, vol: 0.75, rateJitter: 0.06 });
         return;
@@ -113,6 +119,12 @@ export class Sfx {
         else a.play('ak47_distant', { pos: e.pos, vol: 0.9, ref: 25, max: 250, absorb: 40, rateJitter: 0.04 });
         return;
       }
+      if (e.name === 'awp_fire_distant') {   // a LAN player's AWP (no distant AWP sample: the close one, air-absorbed)
+        const d = this.game.player.position.distanceTo(e.pos);
+        a.play('awp_fire', { pos: e.pos, vol: 1.0, ref: d < 32 ? 5 : 20, max: 300, absorb: d < 32 ? 0 : 40, rolloff: 1.0 });
+        return;
+      }
+      if (e.name === 'knife_remote') { a.play('knife_swing', { pos: e.pos, vol: 0.5, ref: 2, max: 20, rateJitter: 0.05 }); return; }
       switch (e.id) {
         case 'zoom': a.tone(2400, 0.03, { vol: 0.08, type: 'sine' }); a.noise(0.04, { vol: 0.1, freq: 4000, q: 3 }); break;
         case 'dryfire': a.noise(0.03, { vol: 0.25, freq: 2500, q: 4 }); break;

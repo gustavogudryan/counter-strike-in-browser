@@ -14,7 +14,8 @@
  * Start-up code: `?xhair=<code>` (also written to storage) > localStorage['cs2.xhair'] > DEFAULT_CODE; `__game.cheats.xhair(code)`
  * sets + persists one at runtime. HUD.update() hides / shows the canvas (AWP scope, death, defusing, round over).
  */
-export const DEFAULT_CODE = '0;s;1;P;h;0;m;1;0t;1;0l;4;0v;4;0o;1;0a;1;0f;0;1t;3;1o;2;1a;1;1m;0;1f;0';
+// CS default: green classic static, four thin lines with a gap, no outline, no dot, no movement / firing error
+export const DEFAULT_CODE = '0;P;c;1;h;0;0t;1;0l;4;0o;1;0a;1;0f;0;0m;0;1b;0';   // gap 1 (2 px at 1080p)
 export const STORAGE_KEY = 'cs2.xhair';
 const PX_PER_UNIT_1080 = 2;
 /** Valorant palette (index 8 = custom `u`). */

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PLAYER } from '../core/Constants.js';
+import { PLAYER, U_MOVE } from '../core/Constants.js';
 import { bus, Events } from '../core/EventBus.js';
 import { state } from '../core/GameState.js';
 
@@ -8,7 +8,7 @@ const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _box = new THREE.Box3
 const _tp = new THREE.Vector3(), _cp = new THREE.Vector3(), _start0 = new THREE.Vector3(), _delta = new THREE.Vector3();
 const _wish = new THREE.Vector3();                            // per-frame wish direction (scratch: no allocation in update)
 const _ray = new THREE.Raycaster(); _ray.far = 3;
-const U = 0.01905;   // metres per Source unit
+const U = U_MOVE;   // metres per Source unit at the player's scale (Constants.U_MOVE)
 // CS2 movement (sv_accelerate 5.5, sv_friction 5.2, sv_stopspeed 80, sv_airaccelerate 12 with the 30 u/s air wish cap, 0.25 s duck).
 // Kept here rather than in core/Constants.PLAYER (GROUND_ACCEL / GROUND_FRICTION / AIR_ACCEL there are superseded by these).
 const MOVE = { ACCEL: 5.5, FRICTION: 5.2, STOP_SPEED: 80 * U, AIR_ACCEL: 12, AIR_WISH: 30 * U, DUCK_TIME: 0.25, TAG_RECOVER: 1.0 };
@@ -56,7 +56,7 @@ export class Player {
   }
   get hSpeed() { return Math.hypot(this.velocity.x, this.velocity.z); }
   /** 0..1 fraction of max run speed (weapons use this for movement inaccuracy). */
-  get speedFrac() { return Math.min(1, this.hSpeed / (PLAYER.SPEED[this.weapon] ?? 4.1)); }
+  get speedFrac() { return Math.min(1, this.hSpeed / (PLAYER.SPEED[this.weapon] ?? PLAYER.SPEED.ak47)); }
 
   getForward(out = new THREE.Vector3()) { return out.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)); }
   getRight(out = new THREE.Vector3()) { return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)); }
@@ -88,6 +88,10 @@ export class Player {
     this.eye = PLAYER.EYE_HEIGHT + (PLAYER.CROUCH_EYE - PLAYER.EYE_HEIGHT) * de;
     state.player.crouching = this.crouching; state.player.walking = this.walking;
 
+    // --- jump input buffer (Space / mouse wheel)
+    this.jumpBuf = Math.max(0, (this.jumpBuf || 0) - dt);
+    if (inp.justPressed('Space') || inp.wheel) this.jumpBuf = 0.1;
+
     // --- wish direction (yaw frame)
     const f = this.getForward(_v), r = this.getRight(_v2);
     const wish = _wish.set(0, 0, 0);
@@ -100,7 +104,14 @@ export class Player {
     // --- ground / air movement (Source accelerate + friction with stopspeed; that's the CS feel)
     if (this.grounded) {
       const sp = this.hSpeed;
-      if (sp > 0.01) {
+      // bhop (CS:GO): a jump on the landing frame skips ground friction, so speed gained air-strafing carries into the next
+      // jump. Space or the mouse wheel; a press up to 0.1 s before touching down counts (scroll-jumping fires bursts).
+      const hop = this.jumpBuf > 0 && !state.player.defusing && !state.player.planting && state.phase !== 'over';
+      if (hop) {
+        this.jumpBuf = 0; this.velocity.y = PLAYER.JUMP_SPEED; this.grounded = false;
+        if (hasWish) this._accelerate(wish, Math.min(wishSpeed, MOVE.AIR_WISH), MOVE.AIR_ACCEL, dt);
+        bus.emit(Events.PLAYER_FOOTSTEP, { surface: this.surface, kind: 'jump', pos: this.position.clone() });
+      } else if (sp > 0.01) {
         // releasing the keys: below sv_stopspeed the friction acts as if at stopspeed, so the last bit of speed dies off
         // linearly (crisp stops). Not while steering — a 73 u/s crouch-walk could never overcome the 80 u/s stop friction.
         const control = hasWish ? sp : Math.max(sp, MOVE.STOP_SPEED);
@@ -108,12 +119,7 @@ export class Player {
         const ns = Math.max(sp - drop, 0) / sp;
         this.velocity.x *= ns; this.velocity.z *= ns;
       } else { this.velocity.x = 0; this.velocity.z = 0; }
-      if (hasWish) this._accelerate(wish, wishSpeed, MOVE.ACCEL, dt);
-      if (inp.justPressed('Space') && !state.player.defusing && !state.player.planting && state.phase !== 'over') {
-        this.velocity.y = PLAYER.JUMP_SPEED;
-        this.grounded = false;
-        bus.emit(Events.PLAYER_FOOTSTEP, { surface: this.surface, kind: 'jump', pos: this.position.clone() });
-      }
+      if (!hop && hasWish) this._accelerate(wish, wishSpeed, MOVE.ACCEL, dt);
     } else {
       if (hasWish) this._accelerate(wish, Math.min(wishSpeed, MOVE.AIR_WISH), MOVE.AIR_ACCEL, dt); // air strafing: sv_airaccelerate 12, 30 u/s wish cap
     }
@@ -147,7 +153,7 @@ export class Player {
         this._probeSurface();
         bus.emit(Events.PLAYER_FOOTSTEP, { surface: this.surface, kind: 'step', quiet: this.walking || this.crouching, pos: this.position.clone() });
       }
-      this.bobT += dt * (this.hSpeed / 4.1) * 9.5;
+      this.bobT += dt * (this.hSpeed / PLAYER.SPEED.ak47) * 9.5;
     } else { this.strideAcc = Math.min(this.strideAcc, PLAYER.STRIDE * 0.6); }
 
     this.updateCamera();
@@ -234,6 +240,9 @@ export class Player {
         if (dist < R) {
           const depth = R - dist;
           const dir = _cp.sub(_tp).normalize();
+          // walkable ground (< ~50°): push straight up, not along the normal -- the normal's horizontal part slid the
+          // player down every ramp while standing still
+          if (dir.y > 0.64) { const up = depth / dir.y; _seg.start.y += up; _seg.end.y += up; return; }
           _seg.start.addScaledVector(dir, depth);
           _seg.end.addScaledVector(dir, depth);
         }
@@ -268,7 +277,7 @@ export class Player {
   updateCamera() {
     const eye = this.getEye(this.camera.position);
     // subtle CS-like bob (tiny; most feel comes from weapon sway in system 3)
-    const bob = this.grounded && this.hSpeed > 0.8 ? Math.sin(this.bobT) * 0.008 * (this.hSpeed / 4.1) : 0;
+    const bob = this.grounded && this.hSpeed > 0.8 ? Math.sin(this.bobT) * 0.008 * (this.hSpeed / PLAYER.SPEED.ak47) : 0;
     eye.y += bob;
     // explosion shake: decaying random jitter (set by Bomb)
     this.shake = (this.shake || 0) * 0.93;

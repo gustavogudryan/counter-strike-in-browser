@@ -29,6 +29,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-f
    The live render dimmed behind one line of text; the whole frame is the (unstyled) start button. */
 #overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); color: #e8e6df; z-index: 10; font-family: inherit; }
 #overlay.hidden { display: none; }
+#pname { position: absolute; left: 50%; top: 20%; transform: translateX(-50%); z-index: 2; width: 280px; padding: 10px 14px; background: rgba(0,0,0,0.55); border: 1px solid rgba(232,230,223,0.3); color: #f0eee8; font: inherit; font-size: 18px; font-weight: 600; letter-spacing: 3px; text-align: center; outline: none; }
+#pname:focus { border-color: #e9b84c; }
+#options { position: absolute; left: 50%; top: calc(20% + 56px); transform: translateX(-50%); z-index: 2; display: flex; gap: 18px; font-size: 12px; font-weight: 600; letter-spacing: 3px; color: rgba(232,230,223,0.7); white-space: nowrap; }
+#options select, #options input { margin-left: 8px; padding: 5px 8px; background: rgba(0,0,0,0.6); color: #f0eee8; border: 1px solid rgba(232,230,223,0.3); font: inherit; letter-spacing: 1px; }
+#options input { width: 64px; }
 #overlay button { position: absolute; inset: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
   font: inherit; color: inherit; background: transparent; border: 0; padding: 0; margin: 0; cursor: pointer; text-shadow: 0 1px 1px rgba(0,0,0,0.9), 0 0 6px rgba(0,0,0,0.6); }
 #overlay button:disabled { cursor: default; }
@@ -132,3 +137,28 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-f
 #endcard .mvp:empty { display: none; }
 #endcard .mvp .star { color: #f2c14e; } #endcard .mvp .sep { color: #888; }
 #endcard .mvp .t, #endcard .mvp .ct { font-weight: 700; }
+
+/* deathmatch scoreboard (hold TAB; always shown at the end of a match) */
+#board { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); min-width: 520px; padding: 14px 18px 16px; background: rgba(12,14,18,0.82); border-top: 2px solid var(--ct); font-size: 15px; color: #e6e6e6; pointer-events: none; }
+#board .hdr { display: flex; justify-content: space-between; font-size: 13px; letter-spacing: 2px; font-weight: 700; color: #bfc6d0; margin-bottom: 10px; }
+#board table { width: 100%; border-collapse: collapse; }
+#board th { text-align: left; font-size: 11px; letter-spacing: 1.5px; color: #8a929c; font-weight: 600; padding: 0 8px 6px; }
+#board td { padding: 5px 8px; border-top: 1px solid rgba(255,255,255,0.06); font-variant-numeric: tabular-nums; }
+#board td:first-child { color: #8a929c; width: 22px; }
+#board tr.me td { color: #fff; font-weight: 700; background: rgba(93,121,174,0.25); }
+
+/* hit marker: four short diagonal strokes around the crosshair (HUD._hitmark) */
+#hitmark { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; transform: translate(-50%,-50%); opacity: 0; pointer-events: none; }
+#hitmark i { position: absolute; left: 50%; top: 50%; width: 2px; height: 9px; margin: -4.5px 0 0 -1px; background: #fff; box-shadow: 0 0 2px rgba(0,0,0,0.9); }
+#hitmark i:nth-child(1) { transform: rotate(45deg) translateY(-12px); } #hitmark i:nth-child(2) { transform: rotate(135deg) translateY(-12px); }
+#hitmark i:nth-child(3) { transform: rotate(225deg) translateY(-12px); } #hitmark i:nth-child(4) { transform: rotate(315deg) translateY(-12px); }
+#hitmark.head i { background: #ffd27a; height: 11px; }
+#hitmark.kill i { background: #ff3b30; width: 3px; height: 12px; }
+
+/* deathmatch death screen: dim + red edge, big line, killer, countdown (HUD._dm) */
+#deathscreen { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(40,0,0,0.25) 0%, rgba(60,0,0,0.55) 70%, rgba(80,0,0,0.75) 100%); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+#deathscreen.hidden { display: none; }
+#deathscreen .t { font-size: 54px; font-weight: 800; letter-spacing: 8px; color: #ff4a3d; text-shadow: 0 2px 6px rgba(0,0,0,0.9); }
+#deathscreen .k { font-size: 18px; letter-spacing: 2px; color: #eee; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
+#deathscreen .k b { color: #e9b84c; }
+#deathscreen .r { margin-top: 18px; font-size: 22px; font-weight: 700; letter-spacing: 4px; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }

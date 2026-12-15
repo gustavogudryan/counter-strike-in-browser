@@ -98,9 +98,13 @@ export class MapLoader {
   _marker(o) {
     const p = new THREE.Vector3(); o.getWorldPosition(p);
     const n = o.name;
-    if (n === 'SPAWN_CT') this.markers.spawnCT = p;
+    if (n.startsWith('SPAWN_DM')) (this.markers.spawnDM ||= []).push(p);   // deathmatch spawn spots (tools/build_arena_map.py)
+    else if (n === 'SPAWN_CT') this.markers.spawnCT = p;
     else if (n.startsWith('SPAWN_T')) this.markers.spawnT.push(p);
-    else if (n.startsWith('NAV_')) this.markers.nav[n.slice(4)] = p;
+    else if (n.startsWith('NAV_')) {
+      this.markers.nav[n.slice(4)] = p;
+      if (o.userData.links) (this.markers.navLinks ||= {})[n.slice(4)] = String(o.userData.links).split(',').filter(Boolean);   // maps that carry their own graph
+    }
     else if (n.startsWith('COVER_')) {
       const q = new THREE.Quaternion(); o.getWorldQuaternion(q);
       const dir = new THREE.Vector3(1, 0, 0).applyQuaternion(q); dir.y = 0; dir.normalize();

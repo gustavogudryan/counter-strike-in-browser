@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>convert swat</title>
+<script type="module">
+// Mixamo FBX (Swat.fbx + assets_src/anim/*.fbx) -> one skinned GLB with role-named clips. Driven by tools/convert_swat.mjs
+// (headless Chromium against the dev server); no Blender needed. Clip order matters: Bot.js picks the first clip whose
+// name matches a role pattern, so the plain roles come before the variants ('walk' before 'crouchWalk').
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+const CLIPS = [
+  ['idle', 'Rifle Idle'], ['aim', 'Rifle Aiming Idle'], ['walk', 'Rifle Walk'], ['run', 'Rifle Run'],
+  ['walkBack', 'Backwards Rifle Walk'], ['strafeLeft', 'Strafe Left'], ['strafeRight', 'Strafe Right'],
+  ['runBack', 'Run Backwards'], ['runLeft', 'Run Left'], ['runRight', 'Run Right'],
+  ['crouchIdle', 'Crouch Idle'], ['crouchWalk', 'Crouch Walking'],
+  // optional ones are skipped when the file is missing; for a role listed twice the first file found wins
+  ['crouchLeft', 'Walk Crouching Left'], ['crouchLeft', 'Crouch Walk Left'], ['crouchRight', 'Walk Crouching Right'], ['crouchRight', 'Crouch Walk Right'],
+  ['crouchBack', 'Walk Crouching Backward'], ['crouchBack', 'Crouch Walk Back'],
+  ['jump', 'Jump Up'], ['jump', 'Rifle Jump'], ['jump', 'Jump Down'],
+  // deaths: Bot.die picks by stance / shot direction / headshot
+  ['death', 'Death From The Front'], ['death2', 'Death'], ['deathHs', 'Death From Front Headshot'],
+  ['deathBack', 'Death From The Back'], ['deathBackHs', 'Death From Back Headshot'],
+  ['deathCrouch', 'Crouch Death'], ['deathCrouchHs', 'Death Crouching Headshot Front'],
+  ['reload', 'Reloading'],
+];
+
+window.convert = async () => {
+  const loader = new FBXLoader(), log = [];
+  const char = await loader.loadAsync('/assets_src/characters/Swat.fbx');
+  char.animations = [];
+  const clips = [], speeds = {};
+  const box = new THREE.Box3(); char.updateMatrixWorld(true);
+  char.traverse((o) => { if (o.isSkinnedMesh) { o.computeBoundingBox(); box.union(o.boundingBox.clone().applyMatrix4(o.matrixWorld)); } });
+  const toM = 1.83 / (box.max.y - box.min.y);            // FBX units -> metres at Bot RIG.height
+  for (const [role, file] of CLIPS) {
+    if (clips.some((c) => c.name === role)) continue;
+    let fbx; try { fbx = await loader.loadAsync(`/assets_src/anim/${encodeURIComponent(file)}.fbx`); } catch { log.push(`(skip: ${file}.fbx not found)`); continue; }
+    // some downloads carry an empty "Take 001" stack next to the real "mixamo.com" one: take the longest
+    const src = fbx.animations.reduce((a, b) => (b.tracks.length * b.duration > a.tracks.length * a.duration ? b : a));
+    // rotations for every bone + the hips translation; scale tracks and per-bone translations are constant noise
+    const tracks = src.tracks.filter((t) => t.name.endsWith('.quaternion') || /Hips\.position$/.test(t.name));
+    const hips = tracks.find((t) => /Hips\.position$/.test(t.name));
+    // locomotion is driven by the game ("In Place" was not ticked on every download): pin the hips' horizontal drift to
+    // the first frame, keep the vertical bob. Deaths / jump keep their root motion.
+    let drift = 0;
+    if (hips && !/death|jump/.test(role)) {
+      const v = hips.values, n = v.length;
+      drift = Math.hypot(v[n - 3] - v[0], v[n - 1] - v[2]);
+      for (let i = 0; i < n; i += 3) { v[i] = v[0]; v[i + 2] = v[2]; }
+    }
+    if (drift > 1) speeds[role] = +(drift / src.duration * toM).toFixed(3);   // authored speed (m/s): Bot scales the clip rate to the real speed
+    const clip = new THREE.AnimationClip(role, src.duration, tracks);
+    clip.optimize(); clips.push(clip);
+    log.push(`${role}: ${src.duration.toFixed(2)} s, ${tracks.length} tracks, hips drift removed ${drift.toFixed(1)}`);
+  }
+  let tris = 0, bones = 0; const mats = new Set();
+  char.traverse((o) => {
+    if (o.isBone) bones++;
+    if (o.isMesh) { tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; [].concat(o.material).forEach((m) => mats.add(`${m.type}:${m.name}:${m.map ? m.map.image?.width : '-'}`)); }
+  });
+  log.push(`mesh tris ${tris}, bones ${bones}, materials ${[...mats].join(' | ')}`);
+  char.userData.clipSpeed = speeds; log.push('clipSpeed ' + JSON.stringify(speeds));
+  const glb = await new GLTFExporter().parseAsync(char, { binary: true, animations: clips, maxTextureSize: 1024, onlyVisible: false });
+  const bytes = new Uint8Array(glb); let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return { b64: btoa(s), log };
+};
+window.ready = true;
+</script>

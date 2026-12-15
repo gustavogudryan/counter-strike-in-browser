@@ -1,6 +1,6 @@
 // Frame-rate probe at 1080p: measures fps at several viewpoints with post FX on and off.
 import { chromium } from 'playwright';
-const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--disable-frame-rate-limit', '--disable-gpu-vsync'] });
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || 'msedge', args: ['--use-gl=angle', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--disable-frame-rate-limit', '--disable-gpu-vsync'] });
 const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
 await page.goto('http://localhost:5188/');
 await page.waitForFunction(() => window.__game && window.__game.bots, null, { timeout: 90000 });

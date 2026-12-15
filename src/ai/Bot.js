@@ -29,7 +29,7 @@ export const PROFILES = {
  * Exposed as window.__rig for live tuning from the console.
  */
 export const RIG = {
-  height: 1.83, eye: 0.935, faceZ: -1,          // eye: fraction of standing height (anthropometric ~0.936)
+  height: 1.83, eye: 0.935, faceZ: 1,           // swat.glb is a raw Mixamo FBX -> glTF (tools/convert_swat.html): faces +Z          // eye: fraction of standing height (anthropometric ~0.936)
   eyeAboveHead: 0.1475,                         // eye height above the Head joint at RIG.height (m); the eye follows the posed skull, not a ratio
   clips: {
     idle: [/rifle.*idle|idle.*rifle|aim.*idle/i, /idle|stand|breath/i],
@@ -38,8 +38,17 @@ export const RIG = {
     crouchIdle: [/crouch.*(idle|aim)|kneel/i, /^crouch(ing)?$/i],
     crouchWalk: [/crouch.*walk|sneak/i],
     aim: [/aim(?!.*idle)/i], fire: [/fir(e|ing)|shoot/i], death: [/death|die|dying/i],
+    // directional locomotion + extra deaths (swat.glb role names, see tools/convert_swat.html)
+    walkBack: [/^walkBack$/], strafeLeft: [/^strafeLeft$/], strafeRight: [/^strafeRight$/],
+    runBack: [/^runBack$/], runLeft: [/^runLeft$/], runRight: [/^runRight$/],
+    death2: [/^death2$/], deathHs: [/^deathHs$/], deathBack: [/^deathBack$/], deathBackHs: [/^deathBackHs$/], deathCrouch: [/^deathCrouch$/], deathCrouchHs: [/^deathCrouchHs$/], jump: [/^jump$/],
+    crouchLeft: [/^crouchLeft$/], crouchRight: [/^crouchRight$/], crouchBack: [/^crouchBack$/],
   },
   speedWalk: 1.55, speedRun: 4.3,                              // m/s the walk/run clips were authored at -> action.timeScale = speed / this
+  // per-clip authored speed (m/s at RIG.height), from the hips drift tools/convert_swat.html removed; the GLB carries its own
+  // measured table (extras.clipSpeed), this is the fallback
+  clipSpeed: { walk: 1.14, run: 3.03, walkBack: 0.95, strafeLeft: 1.33, strafeRight: 0.72, runBack: 2.64, runLeft: 4.6, runRight: 4.6, crouchWalk: 1.17, crouchLeft: 1.2, crouchRight: 1.2, crouchBack: 1.0 },   // crouch side / back clips were downloaded In Place: no drift to measure
+  runAbove: 3.6,                                               // m/s: above this the run set plays (walk key ~2.8, run ~5.4)
   crouchDrop: 0.36, crouchLegs: [62, -105, 43],                // fallback crouch: pelvis drop (m), thigh / knee / foot fold (deg)
   // rifle in the right hand: hand-bone space, metres / degrees. Mixamo hand frame: +Y wrist->knuckles, +Z pinky->index (thumb side),
   // -X palm. Rifle model (ak47.glb): origin at the pistol grip, barrel along -Z, +Y up -> barrel along the fingers, sights toward the thumb.
@@ -165,7 +174,8 @@ function findGrip(root) {
 // part, skin bones whose dominated vertices the capsule is fitted to ('*' = whole subtree, e.g. fingers/toes), nominal
 // radius (m, 1.83 m bot), max fitted radius]. Damage multipliers per part live in Combat.js.
 const HITBOXES = [
-  ['Head', null, 'head', ['Head*'], 0.105, 0.115], ['Neck', 'Head', 'head', ['Neck'], 0.07, 0.09],
+  ['Head', 'HeadTop_End', 'head', ['Head*'], 0.13, 0.15],   // generous like CS2's head sphere   // skull base -> crown (Mixamo end bone, absent in swat.glb: then up the neck axis)
+  ['Neck', 'Head', 'head', ['Neck'], 0.085, 0.105],
   ['Spine1', 'Neck', 'chest', ['Spine1', 'Spine2'], 0.17, 0.21], ['LeftShoulder', 'LeftArm', 'chest', ['LeftShoulder'], 0.08, 0.12], ['RightShoulder', 'RightArm', 'chest', ['RightShoulder'], 0.08, 0.12],
   ['Hips', 'Spine1', 'stomach', ['Hips', 'Spine'], 0.165, 0.21],
   ['LeftArm', 'LeftForeArm', 'arm', ['LeftArm'], 0.065, 0.10], ['LeftForeArm', 'LeftHand', 'arm', ['LeftForeArm'], 0.055, 0.09], ['LeftHand', null, 'arm', ['LeftHand*'], 0.05, 0.085],
@@ -191,7 +201,7 @@ function rotW(bone, axis, ang) {
   bone.quaternion.premultiply(_qb.setFromAxisAngle(_ax, ang)); bone.updateWorldMatrix(false, false);
 }
 /** Point bone->child at a world position (minimal rotation). */
-function aimBone(bone, child, target) {
+export function aimBone(bone, child, target) {
   bone.getWorldPosition(_p1); child.getWorldPosition(_p2);
   _p2.sub(_p1); _p3.copy(target).sub(_p1); if (_p2.lengthSq() < 1e-8 || _p3.lengthSq() < 1e-8) return;
   bone.parent.getWorldQuaternion(_qa).invert(); _p2.applyQuaternion(_qa).normalize(); _p3.applyQuaternion(_qa).normalize();
@@ -199,7 +209,7 @@ function aimBone(bone, child, target) {
 }
 /** 2-bone IK in world space: upper/lower/end bones, target T, pole = elbow bias direction (world). */
 const _k1 = new THREE.Vector3(), _k2 = new THREE.Vector3(), _k3 = new THREE.Vector3(), _k4 = new THREE.Vector3(), _k5 = new THREE.Vector3();
-function ik2(upper, lower, end, T, pole) {
+export function ik2(upper, lower, end, T, pole) {
   upper.getWorldPosition(_k1); lower.getWorldPosition(_k2); end.getWorldPosition(_k3);
   const l1 = _k1.distanceTo(_k2), l2 = _k2.distanceTo(_k3);
   const d = _k4.copy(T).sub(_k1); let L = d.length(); L = Math.min(L, (l1 + l2) * 0.985); d.normalize();
@@ -271,10 +281,11 @@ export class Bot {
     const clips = model.userData.clips || []; this.actions = {}; this.cur = null; this.curRole = null;
     for (const [role, pats] of Object.entries(RIG.clips)) {
       const c = pats.map((p) => clips.find((c) => p.test(c.name))).find(Boolean); if (!c) continue;
-      const a = this.mixer.clipAction(c); if (role === 'death' || role === 'fire') { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      const a = this.mixer.clipAction(c); if (/^death|^fire|^jump/.test(role)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
       this.actions[role] = a;
     }
     this.hasCrouchClip = !!(this.actions.crouchIdle || this.actions.crouchWalk);
+    model.traverse((o) => { if (o.userData?.clipSpeed && !this.clipSpeed) this.clipSpeed = o.userData.clipSpeed; });
     // the mixer only writes a bone when its blended value changes, so the procedural layer is undone by hand before every update
     const posed = Object.values(this.bones);
     for (const g of Object.values(this.grip)) posed.push(...g.thumb, ...g.chains.flat());   // the grip curl is procedural too
@@ -332,12 +343,14 @@ export class Bot {
         arr.push(m.getVertexPosition(k, new THREE.Vector3()).applyMatrix4(m.matrixWorld));
       }
     }
+    let topY = -Infinity; for (const arr of byBone.values()) for (const v of arr) if (v.y > topY) topY = v.y;
     const collect = (spec, out) => {
       const sub = spec.endsWith('*'), bone = B[sub ? spec.slice(0, -1) : spec]; if (!bone) return;
       if (sub) bone.traverse((o) => { const a = byBone.get(o); if (a) out.push(...a); });
       else { const a = byBone.get(bone); if (a) out.push(...a); }
     };
-    for (const [a, b, part, skin, r0, rMax] of HITBOXES) {
+    for (const [a, b0, part, skin, r0, rMax] of HITBOXES) {
+      const b = b0 === 'HeadTop_End' && !B[b0] ? null : b0;           // rigs without the crown bone: centroid axis below
       const from = B[a], to = b ? B[b] : null; if (!from || (b && !to)) continue;
       const pts = []; for (const s of skin) collect(s, pts);
       const A0 = from.getWorldPosition(new THREE.Vector3()); let B0;
@@ -346,7 +359,9 @@ export class Bot {
         // end bone (head, hands): no child joint to aim at -- point the axis from the joint through the skin's centroid,
         // falling back to the parent->joint direction (the extents below stretch it to the skin)
         const dir = new THREE.Vector3(); for (const v of pts) dir.add(v); if (pts.length) dir.divideScalar(pts.length).sub(A0);
-        if (dir.length() < 0.02) dir.copy(A0).sub(from.parent.getWorldPosition(_v));
+        // the head: up the neck axis (the skull centroid sits forward, at the face: that axis made a 6 cm capsule that
+        // missed everything above the eyes); the skin extents below then stretch it to the crown
+        if (dir.length() < 0.02 || part === 'head') dir.copy(A0).sub(from.parent.getWorldPosition(_v));
         B0 = dir.normalize().multiplyScalar(0.05 * hs).add(A0);
       }
       const n = B0.clone().sub(A0), L = n.length(); if (L < 1e-4) continue; n.divideScalar(L);
@@ -357,10 +372,12 @@ export class Bot {
         for (const v of pts) { const d = v.clone().sub(A0), u = d.dot(n); d.addScaledVector(n, -u); us.push(u); qs.push(d); c.add(d); }
         c.divideScalar(pts.length);
         const ds = qs.map((q) => q.distanceTo(c)).sort((x, y) => x - y); us.sort((x, y) => x - y);
-        hb.r = THREE.MathUtils.clamp(ds[Math.floor(ds.length * 0.85)], 0.6 * r0 * hs, rMax * hs);
+        hb.r = THREE.MathUtils.clamp(ds[Math.floor(ds.length * 0.85)], (part === 'head' ? 1 : 0.6) * r0 * hs, rMax * hs);   // the head never fits smaller than its nominal size
         const uMin = us[Math.floor(us.length * 0.03)], uMax = us[Math.floor(us.length * 0.96)];
         A1.add(c).addScaledVector(n, Math.min(0, uMin + hb.r)); B1.copy(A0).add(c).addScaledVector(n, Math.max(L, uMax - hb.r));
       }
+      // head: reach the top of the drawn silhouette (helmet / cap vertices are not always weighted to the Head bone)
+      if (part === 'head' && !to && n.y > 0.3) { const need = (topY - hb.r - B1.y) / n.y; if (need > 0) B1.addScaledVector(n, need); }
       hb.la.copy(A1).applyMatrix4(_m4.copy(from.matrixWorld).invert());
       hb.lb.copy(B1).applyMatrix4(_m4.copy(hb.to.matrixWorld).invert());
       this.hitboxes.push(hb);
@@ -402,6 +419,24 @@ export class Bot {
   }
 
   /**
+   * Bring this body back at `pos` (deathmatch respawn). Re-using the instance instead of constructing a new Bot: a new
+   * one cloned the skeleton + materials, CPU-skinned the mesh to fit the hitboxes and re-posed it -- a ~200 ms hitch on
+   * every respawn (on a LAN, for every client, at every death). The hitboxes live in bone space, so they stay valid.
+   */
+  respawn(pos, yaw = 0) {
+    for (const r of [this.parts.Rifle, this.ak, this.awp]) if (r && r.parent !== this.group) { this.mgr.reclaimWeapon(r); this.group.add(r); r.scale.setScalar(1); }
+    this.mixer.stopAllAction(); this._w = new Map(); this.cur = null; this.curRole = null;
+    for (const s of this._snap) s.on = false;
+    this.model.position.y = this.restY; this.model.quaternion.setFromAxisAngle(UP, RIG.faceZ > 0 ? Math.PI : 0);
+    Object.assign(this, { protectT: this.mgr.dm ? 2 : 0, alive: true, hp: 100, armor: 100, state: 'advance', stateT: 0, deathT: -1, speed: 0, realSpeed: 0, crouch: 0, crouchWant: 0, aimBlend: 0, aimWant: 0, moveBlend: 0, flinch: 0,
+      fled: false, hasBomb: false, planted: false, ammo: 30, reloadT: 0, burstLeft: 0, recoil: 0, cover: null, peek: null, lastSeen: null, lastSeenT: 99, heardT: 99, awareT: 0, seesPlayer: false, _seen: false, stuckT: 0 });
+    this.position.copy(pos); this.yaw = this.aimYaw = yaw; this.aimPitch = 0; this.velocity.set(0, 0, 0);
+    this.route = [this.nav.nearest(pos)]; this.pathIdx = 0; this.visited.clear();
+    this.group.position.copy(pos); this.group.rotation.set(0, yaw, 0); this.group.visible = true;
+    this._animate(0);
+  }
+
+  /**
    * GPU/animation resources that are per bot instance (everything else -- geometry, textures, materials -- is shared with
    * the template or the manager's per-slot material set). The skeleton's bone matrix DataTexture is created by the renderer
    * on first draw and is never freed with the scene graph: without this, every spawnTeam() leaked one texture per bot.
@@ -426,12 +461,33 @@ export class Bot {
   }
   /** Nothing to do: a T with the bomb plants, a CT with a planted bomb defuses, everyone else holds. */
   _idleState() {
+    if (this.mgr.dm) { this._roam(); return 'advance'; }
     if (this.team === 'ct') {
       if (state.bomb.state === 'planted' && !this.fled) return 'defuse';
       if (this.hold && !this.fled) this.cover = this.hold;              // back to the assigned hold after a peek / fight / patrol leg
       return 'defend';
     }
     return this.hasBomb && state.bomb.state === 'carried' ? 'plant' : 'defend';
+  }
+  /**
+   * Which death clip: crouched -> the crouch deaths, shot from behind (the bullet travels along the body's facing) -> the
+   * back deaths, otherwise the front ones; a headshot takes that group's headshot clip when the rig has it. Missing clips
+   * fall back to the front set.
+   */
+  _deathRole(dir, headshot) {
+    const A = this.actions, has = (r) => !!A[r];
+    const back = dir && this.forward(_v2).dot(_v3.set(dir.x, 0, dir.z).normalize()) > 0.3;
+    const group = this.crouch > 0.5 && has('deathCrouch') ? ['deathCrouch', 'deathCrouchHs'] : back && has('deathBack') ? ['deathBack', 'deathBackHs'] : ['death', 'death2', 'deathHs'];
+    const hs = group.find((r) => r.endsWith('Hs') && has(r));
+    if (headshot && hs) return hs;
+    return pick(group.filter((r) => !r.endsWith('Hs') && has(r)).concat(hs && Math.random() < 0.3 ? [hs] : []));
+  }
+
+  /** Deathmatch: walk the nav to a random node 15+ m away (the peek / engage / hunt states still run on the way). */
+  _roam() {
+    const here = this.nav.nearest(this.position), names = Object.keys(this.nav.nodes);
+    const far = names.filter((n) => this.nav.pos(n).distanceTo(this.position) > 15);
+    this.route = this.nav.path(here, pick(far.length ? far : names)) || [here]; this.pathIdx = 0; this.cover = null; this.visited.clear();
   }
   _los(from, to) {
     const dir = _v.copy(to).sub(from); const L = dir.length(); dir.normalize(); _ray.set(from, dir);
@@ -444,14 +500,19 @@ export class Bot {
     if (!this.alive) return null;
     if (raycaster.ray.distanceSqToPoint(_v.copy(this.position).addScaledVector(UP, 0.9)) > 1.3 * 1.3) return null;
     // skin-fitted bone capsules (endpoints in bone space; world matrices are those of the last rendered frame = what was drawn)
-    const o = raycaster.ray.origin, d = raycaster.ray.direction; let best = null;
+    const o = raycaster.ray.origin, d = raycaster.ray.direction; let best = null, head = null;
     for (const hb of this.hitboxes) {
       hb.a.copy(hb.la).applyMatrix4(hb.from.matrixWorld);
       hb.b.copy(hb.lb).applyMatrix4(hb.to.matrixWorld);
       const t = rayCapsule(o, d, hb.a, hb.b, hb.r);
-      if (t !== null && t <= raycaster.far && (!best || t < best.t)) best = { t, hb };
+      if (t === null || t > raycaster.far) continue;
+      if (!best || t < best.t) best = { t, hb };
+      if (hb.part === 'head' && (!head || t < head.t)) head = { t, hb };
     }
     if (!best) return null;
+    // the aiming arms and the top of the chest capsule sit in front of the face: a ray that also passes through the head
+    // within 30 cm counts as a headshot
+    if (head && head.t - best.t < 0.3) best = head;
     const point = o.clone().addScaledVector(d, best.t);
     const ab = _v2.copy(best.hb.b).sub(best.hb.a), u = THREE.MathUtils.clamp(_v3.copy(point).sub(best.hb.a).dot(ab) / Math.max(1e-6, ab.lengthSq()), 0, 1);
     const normal = point.clone().sub(_v3.copy(best.hb.a).addScaledVector(ab, u)).normalize();
@@ -491,7 +552,7 @@ export class Bot {
   }
 
   takeDamage({ amount, part, dir, shooter, weapon, headshot }) {
-    if (!this.alive) return;
+    if (!this.alive || this.protectT > 0) return;                    // deathmatch spawn protection (ends when it shoots)
     this.hp -= amount;
     this.awareT = this.reaction;
     this.flinch = 1; this.hurtT = 0;
@@ -518,8 +579,9 @@ export class Bot {
     // death clip if the rig has one; otherwise a procedural fall (see _updateDeath). Head/arm flop randomisation for the fallback.
     const sgn = Math.random() < 0.5 ? 1 : -1;
     this.deathHead = [rnd(-15, 15) * D, rnd(20, 45) * D * sgn, rnd(30, 50) * D * -sgn]; this.deathSgn = sgn;
-    if (this.actions.death) this._play('death', 0.12);
-    this.mgr.onBotDeath(this, killer, weapon, headshot);
+    if (this.actions.death) this._play(this._deathRole(dir, headshot), 0.12);
+    if (this.remote) bus.emit(Events.BOT_DEATH, { bot: this, killer, weapon, headshot });   // the server already counted it (Net 'kill')
+    else this.mgr.onBotDeath(this, killer, weapon, headshot);
   }
 
   // ------------------------------------------------------------ perception
@@ -581,6 +643,7 @@ export class Bot {
   update(dt) {
     if (!this.alive) { this._updateDeath(dt); return; }
     this.stateT += dt; this.fireCd -= dt; this.animT += dt; this.sinceShot += dt; this.hurtT = (this.hurtT ?? 99) + dt;
+    if (this.protectT > 0) this.protectT -= dt;
     if (this.sinceShot > 0.15) this.recoil = Math.max(0, this.recoil - dt * 3);
     this._perceive(dt);
     this.crouchWant = 0; this.aimWant = 0;
@@ -658,7 +721,7 @@ export class Bot {
 
   _engage(dt) {
     const pl = this.game.player, P = this.profile;
-    if (!state.player.alive) { this._enter(this.hasBomb && state.bomb.state === 'carried' ? 'advance' : this.team === 'ct' ? this._idleState() : 'defend'); return; }
+    if (!state.player.alive) { this._enter(this.mgr.dm ? this._idleState() : this.hasBomb && state.bomb.state === 'carried' ? 'advance' : this.team === 'ct' ? this._idleState() : 'defend'); return; }
     this.aimWant = 1;
     const target = _et.copy(pl.position).addScaledVector(UP, (pl.crouching ? 0.75 : 1.1));
     const toT = _v.copy(target).sub(this.eye); const dist = toT.length();
@@ -840,7 +903,7 @@ export class Bot {
 
   // ------------------------------------------------------------ shooting
   _shoot(target, dist) {
-    this.ammo--; this.sinceShot = 0;
+    this.ammo--; this.sinceShot = 0; this.protectT = 0;
     const muzzle = new THREE.Vector3(); (this.parts.Muzzle || this.parts.Rifle).getWorldPosition(muzzle);
     // shoot along the current aim
     const cp = Math.cos(this.aimPitch);
@@ -932,6 +995,7 @@ export class Bot {
     }
     this.position.addScaledVector(this.velocity, dt);
     this.realSpeed = this.velocity.length();
+    if (this.realSpeed > 0.05) this.moveDir = Math.atan2(-this.velocity.x, -this.velocity.z);   // world heading of travel (yaw convention)
     _ray.set(_v.copy(this.position).addScaledVector(UP, 1.2), DOWN);
     const g = this.map.collider.geometry.boundsTree.raycastFirst(_ray, THREE.DoubleSide, 0, GROUND_FAR);
     if (g) { const gy = g.point.y; this.position.y += (gy - this.position.y) * Math.min(1, dt * 14); }
@@ -941,15 +1005,34 @@ export class Bot {
   }
 
   // ------------------------------------------------------------ animation (clips + procedural layer)
-  /** Cross-fade to a clip role; locomotion clips keep their phase across walk<->run. */
-  _play(role, fade = 0.2) {
+  /**
+   * Switch the clip role; _blend() moves the weights. Locomotion clips keep their phase across walk <-> run <-> strafe.
+   * (No mixer fadeIn/fadeOut: re-selecting a clip mid-fade left the weights summing below 1, and three fills the missing
+   * weight with the bind pose -- players flicking A/D walked around half in T-pose.)
+   */
+  _play(role, fade = 0.12) {
     const a = this.actions[role] || this.actions.idle; if (!a || a === this.cur) return;
-    const loco = /walk|run/i;
-    if (this.cur && loco.test(this.curRole) && loco.test(role)) a.time = (this.cur.time / this.cur.getClip().duration) * a.getClip().duration;
-    else { a.reset(); a.time = this.build.phase * a.getClip().duration; }   // per-bot phase: the squad never strides / breathes in step
-    a.setEffectiveTimeScale(this.build.tempo).setEffectiveWeight(1).fadeIn(fade).play();
-    if (this.cur) this.cur.fadeOut(fade);
-    this.cur = a; this.curRole = role;
+    const loco = /walk|run|strafe/i, w = this._w ||= new Map();
+    if (!w.get(a)) {
+      if (this.cur && loco.test(this.curRole) && loco.test(role)) { a.reset(); a.time = (this.cur.time / this.cur.getClip().duration) * a.getClip().duration; }
+      else { a.reset(); a.time = this.build.phase * a.getClip().duration; }   // per-bot phase: the squad never strides / breathes in step
+      a.setEffectiveTimeScale(this.build.tempo).setEffectiveWeight(0).play();
+      w.set(a, 0);
+    }
+    this.cur = a; this.curRole = role; this._fade = fade;
+  }
+
+  /** Ease every playing clip toward 1 (current) / 0 (others) and renormalise so the weights always sum to exactly 1. */
+  _blend(dt) {
+    const w = this._w; if (!w || !this.cur) return;
+    const k = dt > 0 ? 1 - Math.exp(-dt / (this._fade ?? 0.12)) : 0;
+    let sum = 0;
+    for (const [a, v] of w) { const nv = a === this.cur ? v + (1 - v) * k : v * (1 - k); w.set(a, nv); sum += nv; }
+    if (sum < 1e-4) { w.set(this.cur, 1); sum = 1; }
+    for (const [a, v] of w) {
+      if (a !== this.cur && v / sum < 0.002) { a.stop(); w.delete(a); continue; }
+      a.setEffectiveWeight(v / sum);
+    }
   }
 
   _restoreMixed() { for (const s of this._snap) if (s.on) { s.b.position.copy(s.p); s.b.quaternion.copy(s.q); } }
@@ -1059,6 +1142,25 @@ export class Bot {
     }
   }
 
+  /**
+   * Rifle clips (swat.glb): the clip already places both hands on an imaginary rifle, so the rifle is laid along them --
+   * grip on the right wrist (RIG.gripLocal), barrel toward the left hand, sights up. The rifle is a child of the group here
+   * (not the hand), posed in group space every frame. Works for every clip, reload and crouch included.
+   */
+  _clipRifle() {
+    const B = this.bones, R = this.parts.Rifle; if (!R || !B.RightHand || !B.LeftHand) return;
+    if (R.parent !== this.group) { this.group.add(R); R.scale.setScalar(1); }
+    this.group.updateMatrixWorld(true);
+    const rw = B.RightHand.getWorldPosition(_h7), lw = (this.grip.Left?.chains[1]?.[0] || B.LeftHand).getWorldPosition(_h8);
+    const b = _h3.copy(lw).sub(rw).normalize();
+    const X = _h4.crossVectors(b, UP).normalize(), Z = _h5.copy(b).negate(), Y = _h6.crossVectors(Z, X);
+    _m4.makeBasis(X, Y, Z); const qr = _qr.setFromRotationMatrix(_m4);
+    const origin = rw.sub(_h9.fromArray(RIG.gripLocal).applyQuaternion(qr));
+    _q2.copy(this.group.quaternion).invert();
+    R.position.copy(origin).sub(this.group.position).applyQuaternion(_q2);
+    R.quaternion.copy(_q2).multiply(qr);
+  }
+
   _animate(dt) {
     if (!this.mixer) return;
     const spd = this.realSpeed ?? this.speed;
@@ -1073,15 +1175,23 @@ export class Bot {
     this.scanYaw = (this.scanYaw ?? 0) + (((idle > 0.5 ? this.scanTarget ?? 0 : 0)) - (this.scanYaw ?? 0)) * expK(dt, 0.35);
     // ---- state -> clip
     const moving = spd > 0.25; let role;
-    if (cr > 0.5 && this.hasCrouchClip) role = moving ? (A.crouchWalk ? 'crouchWalk' : 'crouchIdle') : (A.crouchIdle ? 'crouchIdle' : 'crouchWalk');
-    else if (moving) role = spd > 2.6 && A.run ? 'run' : (A.walk ? 'walk' : 'run');
+    // travel direction relative to the body: forward / back / left / right sets when the rig has them
+    const rel = wrap((this.moveDir ?? this.yaw) - this.yaw), ar = Math.abs(rel);
+    const dir = ar < Math.PI / 4 ? '' : ar > 3 * Math.PI / 4 ? 'Back' : rel > 0 ? 'Left' : 'Right';
+    if (this.airborne && A.jump) role = 'jump';                                         // LAN players in the air
+    else if (cr > 0.5 && this.hasCrouchClip) role = moving ? (dir && A['crouch' + dir] ? 'crouch' + dir : A.crouchWalk ? 'crouchWalk' : 'crouchIdle') : (A.crouchIdle ? 'crouchIdle' : 'crouchWalk');
+    else if (moving) {
+      const run = spd > RIG.runAbove && A.run;
+      const dirRole = (base, alt) => (dir && A[base + dir] ? base + dir : dir && A[alt + dir] ? alt + dir : null);
+      role = (run ? dirRole('run', 'strafe') : dirRole(dir === 'Back' ? 'walk' : 'strafe', 'run')) || (run ? 'run' : (A.walk ? 'walk' : 'run'));
+    }
     else role = ab > 0.5 && A.aim ? 'aim' : 'idle';
     this._play(role);
     if (this.cur) {
-      const nominal = this.curRole === 'run' ? RIG.speedRun : this.curRole === 'walk' ? RIG.speedWalk : this.curRole === 'crouchWalk' ? RIG.speedWalk * 0.75 : 0;
+      const nominal = (this.clipSpeed?.[this.curRole] ?? RIG.clipSpeed[this.curRole] ?? (this.curRole === 'run' ? RIG.speedRun : this.curRole === 'walk' ? RIG.speedWalk : 0)) * this.standH / RIG.height;
       this.cur.timeScale = (nominal ? THREE.MathUtils.clamp(spd / nominal, 0.5, 1.7) : 1) * this.build.tempo;
     }
-    this._restoreMixed(); this.mixer.update(dt); this._saveMixed();
+    this._restoreMixed(); this._blend(dt); this.mixer.update(dt); this._saveMixed();
     this._applyBuild();
     // ---- procedural layer: crouch fallback, torso/head onto the aim, rifle hold
     this.group.updateMatrixWorld(true);
@@ -1108,7 +1218,8 @@ export class Bot {
     rotW(B.Head, UP, yawRel * ys[3] - blade * sy3 + this.scanYaw); rotW(B.Head, right, pitch * ps[3] - swPitch * 0.6);
     // rifle carry while moving: full two-handed carry at a run, most of it at a walk (the low-ready is a standing hold)
     if (!A.aim) this._armPose(ab, mb * (1 - ab) * (spd > 2.6 ? 1 : 0.75));
-    if (this.parts.Rifle) { this._gripPose('Right', 1); this._gripPose('Left', 1); }
+    else this._clipRifle();
+    if (this.parts.Rifle && !A.aim) { this._gripPose('Right', 1); this._gripPose('Left', 1); }   // rifle clips (swat.glb) already close the hands
     this.group.updateWorldMatrix(false, true);              // one subtree pass: hitboxes / muzzle / rifle read current matrices
   }
 
@@ -1119,7 +1230,7 @@ export class Bot {
     // weapon leaves the hand at 0.1 s
     if (t > 0.1 && R && R.parent !== this.game.scene) this.mgr.dropWeapon(this);
     this._restoreMixed();
-    if (this.actions.death) { this.mixer.update(dt); this._saveMixed(); this._applyBuild(); this.group.updateMatrixWorld(true); return; }   // clip-driven death
+    if (this.actions.death) { this._blend(dt); this.mixer.update(dt); this._saveMixed(); this._applyBuild(); this.group.updateMatrixWorld(true); return; }   // clip-driven death
     // procedural fall: 0-0.18 s collapse (knees buckle, clip freezes) -> 0.12-0.55 s the body pivots about the feet -> lies still
     const col = THREE.MathUtils.smoothstep(t, 0, 0.18);
     const f = THREE.MathUtils.clamp((t - 0.12) / 0.43, 0, 1), fall = f * f, settle = THREE.MathUtils.clamp((t - 0.5) / 0.35, 0, 1);
